@@ -18,7 +18,13 @@ PostgreSQL 16 stores the durable data. Alembic revision `0001_foundation` enable
 | `transcript_turns` | Tenant-safe call session reference, unique session sequence, speaker and optional language | Schema |
 | `lead_outcomes` | Tenant-safe contact and optional call-session references, outcome and notes | Schema |
 | `appointments` | Tenant-safe contact and project references, start/end ordering and status | Dashboard total |
-| `knowledge_documents` | Optional project, provenance, verification time, content and optional vector/model pair | Schema |
+| `knowledge_documents` | Versioned source, extracted text and metadata, optional project, review and processing status | Active |
+| `knowledge_sources` | Tenant source identity, origin type, discovery time and activity | Active |
+| `knowledge_chunks` | Ordered, topic-tagged sections, lexical terms and optional 384-dimensional embedding | Active |
+| `project_knowledge` | Reviewed project evidence, aliases and stable metadata | Active |
+| `property_facts` | Source-linked, time-bound and independently reviewed commercial facts | Active |
+| `knowledge_reviews` | Append-only knowledge review and modification events | Active |
+| `retrieval_audits` | Result outcome, evidence identifiers and latency | Active |
 | `usage_records` | Optional tenant-safe call session, unique tenant event key, units, quantity and fixed-precision INR cost | Schema |
 | `audit_logs` | Tenant-safe actor reference, action code and optional subject ID | Accepted sign-ins and agent creation |
 

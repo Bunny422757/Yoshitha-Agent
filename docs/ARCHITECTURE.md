@@ -18,9 +18,11 @@ flowchart LR
 - `app/security.py`, `app/database.py` and `app/observability.py` handle authenticated principals, roles, tenant context, rate limiting, auditing, and structured request logs. Writes and their agent audit entries commit in one PostgreSQL transaction.
 - `app/models.py` and `alembic/` define durable organization, telecalling, real estate and financial records. Redis is currently ephemeral. No queue consumer, campaign scheduler, or event publisher is running.
 - `app/providers.py` defines typed contracts for streamed STT, streamed TTS, streamed LLM generation, and a telephony request receipt. The injected mock bundle yields fixed multilingual transcript and response text, silent audio, and a simulated receipt. The application exposes no mock call button or telephony network route.
-- `frontend/` uses React, Vite, TypeScript and Tailwind. The dashboard and agent configuration page are active. The navigation labels Voice Playground, Campaigns, Contacts and Leads, Call History, Site Visits, Knowledge Base, Analytics, Usage and Billing, and Settings as planned features.
+- `frontend/` uses React, Vite, TypeScript and Tailwind. The dashboard, agent configuration, Voice Playground, Knowledge Base and Retrieval Playground are active. Campaigns, Contacts and Leads, Call History, Site Visits, Analytics, Usage and Billing, and Settings are labeled as planned.
 
 ## Business context and knowledge quality
+
+Phase 3 uses a tenant-scoped document approval workflow and an exact local hybrid search for approved evidence. [Retrieval architecture](RAG_ARCHITECTURE.md)
 
 Yoshitha Infra describes property development in Telangana and Andhra Pradesh, with project listings and NRI support. The application uses those categories to inform property enquiry, follow-up, lead qualification and site visit workflows. Phase 1 includes no property facts, listings, prices, approvals or legal guidance from the public site. Future retrieval requires company-reviewed sources with effective dates, accuracy ownership and expiry rules. [Yoshitha Infra home](https://www.yoshithainfra.in/) · [About Yoshitha Infra](https://www.yoshithainfra.in/about-us.html) · [NRI support](https://www.yoshithainfra.in/nri-support.html)
 

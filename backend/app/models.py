@@ -8,6 +8,7 @@ from sqlalchemy import (
     MetaData, Numeric, String, Text, UniqueConstraint, Uuid, func, text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.dialects.postgresql import JSONB
 
 
 class Base(DeclarativeBase):
@@ -223,8 +224,24 @@ class KnowledgeDocument(Base, TenantRecord, Updated):
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     embedding_model: Mapped[str | None] = mapped_column(String(100))
     embedding: Mapped[list[float] | None] = mapped_column(Vector())
+    source_id: Mapped[UUID | None] = mapped_column(Uuid)
+    version: Mapped[int] = mapped_column(Integer, server_default="1")
+    content_hash: Mapped[str | None] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), server_default="draft")
+    processing: Mapped[str] = mapped_column(String(16), server_default="pending")
+    error_note: Mapped[str | None] = mapped_column(String(200))
+    retrieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    extracted: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     __table_args__ = (
+        tenant_unique(), tenant_fk("source_id", "knowledge_sources"),
         tenant_fk("project_id", "real_estate_projects"),
+        UniqueConstraint("organization_id", "source_id", "version"),
+        UniqueConstraint("organization_id", "source_id", "content_hash"),
+        Index("ix_knowledge_documents_org_status", "organization_id", "status"),
+        CheckConstraint("status IN ('draft', 'pending_review', 'approved', 'rejected', 'archived')", name="status"),
+        CheckConstraint("processing IN ('pending', 'ready', 'failed', 'needs_ocr', 'deleted')", name="processing"),
+        CheckConstraint("version >= 1", name="version"),
+        CheckConstraint("status <> 'approved' OR (processing = 'ready' AND verified_at IS NOT NULL AND source_id IS NOT NULL)", name="approved_evidence"),
         Index("ix_knowledge_documents_org_project", "organization_id", "project_id"),
         CheckConstraint("(embedding IS NULL) = (embedding_model IS NULL)", name="embedding_model"),
     )

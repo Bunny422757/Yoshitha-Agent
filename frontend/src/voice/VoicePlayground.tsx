@@ -3,6 +3,8 @@ import type { FormEvent } from 'react'
 import { Mic, MicOff, Square, VolumeX } from 'lucide-react'
 import { ApiError, errorMessage, languageNames, request } from '../api'
 import type { Language } from '../api'
+import { CitationLink } from '../knowledge/Knowledge'
+import type { Citation } from '../knowledge/Knowledge'
 import { VoiceAudio } from './audio'
 import './voice.css'
 
@@ -17,7 +19,7 @@ type Usage = {
 }
 type Turn = { role: 'user' | 'assistant'; text: string; language: Language; generation: number }
 type Timings = { stt_ms?: number | null; llm_ms?: number | null; tts_ms?: number | null }
-type Event = Turn & { type: string; state?: string; message?: string; input_rate: number; output_rate: number;
+type Event = Turn & { type: string; state?: string; message?: string; input_rate: number; output_rate: number; citations?: Citation[];
   usage?: Usage; scripted?: boolean; greeting?: boolean } & Timings
 type Connection = { media: VoiceAudio; socket?: WebSocket; heartbeat?: number; playbackTimer?: number;
   setupTimer?: number;
@@ -37,6 +39,7 @@ export function VoicePlayground({ onExpired }: { onExpired: () => void }) {
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const [turns, setTurns] = useState<Turn[]>([])
+  const [evidence, setEvidence] = useState<{ generation: number; citations: Citation[] }>()
   const [partial, setPartial] = useState('')
   const [seconds, setSeconds] = useState(0)
   const [usage, setUsage] = useState<Usage>()
@@ -157,6 +160,7 @@ export function VoicePlayground({ onExpired }: { onExpired: () => void }) {
           setState(event.state ?? 'listening')
           break
         case 'interrupt': case 'clear':
+          setEvidence(undefined)
           current.media.clearPlayback(); window.clearTimeout(current.playbackTimer); setPartial('')
           if (event.type === 'interrupt' && current.firstLoud !== undefined) {
             setBarge(Math.round(performance.now() - current.firstLoud))
@@ -167,6 +171,7 @@ export function VoicePlayground({ onExpired }: { onExpired: () => void }) {
           current.endOfSpeech = event.scripted ? performance.now() : current.lastLoud
           break
         case 'partial': setPartial(event.text); break
+        case 'knowledge': setEvidence({ generation: event.generation, citations: event.citations ?? [] }); break
         case 'transcript':
           setTurns(previous => [...previous, event]); setPartial(''); setActiveLanguage(event.language)
           break
@@ -182,7 +187,7 @@ export function VoicePlayground({ onExpired }: { onExpired: () => void }) {
 
   async function start(mic: boolean) {
     if (!options?.enabled || connection.current) return
-    setState('initializing'); setError(''); setNotice(''); setTurns([]); setPartial(''); setSeconds(0)
+    setState('initializing'); setError(''); setNotice(''); setTurns([]); setEvidence(undefined); setPartial(''); setSeconds(0)
     setUsage(undefined); setLatency(undefined); setBarge(undefined); setTimings(undefined); setMuted(false); setActive(true)
     let current: Connection | undefined
     try {
@@ -288,6 +293,9 @@ export function VoicePlayground({ onExpired }: { onExpired: () => void }) {
             <strong>{turn.role === 'assistant' ? 'Yoshitha Agent' : 'You'}</strong><p lang={turn.language}>{turn.text}</p></article>)}
         </div>
         {partial && <p className="voice-partial">Interim transcript <span>{partial}</span></p>}
+        {evidence && evidence.citations.length > 0 && turns.some(turn => turn.role === 'assistant' && turn.generation === evidence.generation) &&
+          <div aria-label="Verified knowledge sources"><strong>Verified sources</strong><ul>{evidence.citations.map((citation, index) =>
+            <li key={index}><CitationLink citation={citation} /> · v{citation.version}</li>)}</ul></div>}
         {active && !microphone && options?.mode === 'mock' && state !== 'initializing' && <form className="form-grid voice-simulate" onSubmit={simulate}>
           <label>Simulated utterance<input name="utterance" maxLength={600} required /></label>
           <label>Simulated language<select name="detected" defaultValue="te-IN">{options.languages.map(code =>

@@ -18,6 +18,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from app.api import router
 from app.config import Settings
 from app.database import SCHEMA_REVISION, create_database
+from app.knowledge.embedding import local_encoder
+from app.knowledge.routes import router as knowledge_router
 from app.observability import configure_logging
 from app.providers import mock_providers
 from app.security import PASSWORD_HASHER
@@ -40,6 +42,9 @@ def create_app(settings: Settings | None = None, voice_settings: VoiceSettings |
         app.state.password_slots = asyncio.Semaphore(4)
         app.state.providers = mock_providers(settings.llm_model)
         try:
+            app.state.knowledge_encoder = await asyncio.to_thread(local_encoder)
+            app.state.knowledge_parser_slots = asyncio.Semaphore(2)
+            app.state.knowledge_crawl_lock = asyncio.Lock()
             async with httpx2.AsyncClient(base_url="https://api.sarvam.ai", follow_redirects=False,
                                           timeout=voice_settings.provider_timeout_seconds) as voice_http:
                 app.state.voice_settings = voice_settings
@@ -52,7 +57,7 @@ def create_app(settings: Settings | None = None, voice_settings: VoiceSettings |
     app = FastAPI(title="Yoshitha Agent", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = settings
     app.add_middleware(CORSMiddleware, allow_origins=settings.allowed_origins,
-                       allow_credentials=True, allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
+                       allow_credentials=True, allow_methods=["GET", "POST"], allow_headers=["Content-Type", "X-Document-Name"])
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.trusted_hosts)
 
     @app.exception_handler(RequestValidationError)
@@ -117,4 +122,5 @@ def create_app(settings: Settings | None = None, voice_settings: VoiceSettings |
 
     app.include_router(router)
     app.include_router(voice_router)
+    app.include_router(knowledge_router)
     return app

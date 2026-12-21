@@ -2,6 +2,10 @@
 
 Yoshitha Infra’s multilingual AI assistant. The signed-in dashboard shows organization-specific counts, agent configurations, and service health. The Voice Playground supports browser-only sessions in Telugu, Hindi, English, or automatic language detection. It starts in local mock mode. Live browser voice has a separate backend opt-in. Telephony remains simulated.
 
+Phase 3 adds an administrator Knowledge Base and Retrieval Playground. The voice engine can answer from approved tenant knowledge using local hybrid search, verified facts and deterministic multilingual templates. Website imports enter draft review. [Knowledge Base](docs/KNOWLEDGE_BASE.md) · [Retrieval architecture](docs/RAG_ARCHITECTURE.md) · [Benchmark](docs/RETRIEVAL_EVALUATION.md) · [Data governance](docs/DATA_GOVERNANCE.md)
+
+[Phase 3 implementation and verification report](docs/PHASE_3_REPORT.md)
+
 ## Start on Windows with Docker Desktop
 
 Use Docker Desktop with Linux containers and the Docker Compose plugin, then run these commands in PowerShell from the repository root.
@@ -57,6 +61,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
 . .\scripts\use-local-services.ps1
 Set-Location backend
 uv sync --locked --python 3.12
+uv run --no-sync python -m app.knowledge.install_model e5-small
 uv run --no-sync alembic upgrade head
 uv run --no-sync python -m app.provision
 # Run for a fresh workspace only.
@@ -73,6 +78,27 @@ Psycopg’s async connection requires a selector loop on Windows. Docker’s Lin
 Set-Location frontend
 npm.cmd ci
 npm.cmd run dev
+```
+
+For Docker, run the same model installation command from the backend directory on Windows, return to the root and run `docker compose up --build -d --wait`. The backend reads the ignored model directory through a read-only mount. A model-free installation starts with lexical retrieval; re-index existing documents after installing the model.
+
+Docker website crawling uses its Linux trust store. If an authorized corporate HTTPS inspection CA is required, mount its approved public PEM in a local override and set `YA_KNOWLEDGE_CA_FILE` inside the backend. Keep the BuildKit secret for package installation. This setting adds the supplied issuer to the crawler’s TLS context while preserving certificate and hostname checks. The native API uses the Windows trust store.
+
+```yaml
+services:
+  backend:
+    environment:
+      YA_KNOWLEDGE_CA_FILE: /run/secrets/knowledge_ca
+    secrets: [knowledge_ca]
+secrets:
+  knowledge_ca:
+    file: .local/dependency-ca.pem
+```
+
+Save the optional override to `.local/compose.knowledge-ca.yaml` and run from the repository root.
+
+```powershell
+docker compose -f compose.yaml -f compose.ca.local.yaml -f .local/compose.knowledge-ca.yaml up --build -d --wait
 ```
 
 ## Automated tests
@@ -122,6 +148,8 @@ try { npm.cmd run test:e2e } finally { Remove-Item Env:YA_E2E_PASSWORD; Remove-V
 | `YA_TEST_MIGRATION_DATABASE_URL`, `YA_TEST_REDIS_URL` | Dedicated local test service inputs. |
 | `YA_E2E_BASE_URL`, `YA_E2E_ORGANIZATION`, `YA_E2E_EMAIL`, `YA_E2E_PASSWORD` | Browser test target and synthetic account. The default target is the loopback dashboard. |
 | `YA_E2E_BROWSER_EXECUTABLE` | Optional path to an existing Chromium-compatible executable for local browser tests. |
+| `YA_KNOWLEDGE_MODEL_DIR`, `YA_KNOWLEDGE_MODEL_FAMILY` | Backend model directory and model family override. Defaults to the pinned E5-small model in the local mount or workspace. |
+| `YA_KNOWLEDGE_CA_FILE` | Optional approved PEM issuer bundle used by the official website crawler. |
 
 [Architecture](docs/ARCHITECTURE.md) · [Database schema](docs/DATABASE_SCHEMA.md) · [Security](docs/SECURITY.md) · [Roadmap](docs/DEVELOPMENT_ROADMAP.md)
 

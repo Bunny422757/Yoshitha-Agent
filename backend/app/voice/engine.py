@@ -9,9 +9,12 @@ from typing import Literal
 
 from anyio import CancelScope
 from fastapi import WebSocket
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.websockets import WebSocketDisconnect
 
+from app.knowledge.retrieval import ABSTAIN
 from app.providers import AudioFormat, Language, Message, ProviderUsage, Transcript
 from app.voice.adapters import MAX_OUTPUT_TOKENS, VoiceProviders
 from app.voice.audio import ActivityDetector, FRAME_MS
@@ -61,7 +64,9 @@ class Utterance:
 
 
 class VoiceSession:
-    def __init__(self, ws: WebSocket, config: VoiceSettings, providers: VoiceProviders, start: Start):
+    def __init__(self, ws: WebSocket, config: VoiceSettings, providers: VoiceProviders, start: Start, knowledge=None):
+        self.knowledge = knowledge
+        self.knowledge_project = None
         self.ws, self.config, self.providers = ws, config, providers
         self.voice = config.voices[start.voice]
         self.dialogue = Dialogue(None if start.language == "auto" else start.language, config.languages)
@@ -289,7 +294,7 @@ class VoiceSession:
         await self.event("transcript", generation, role="user", text=redact(transcript.text),
                          language=self.dialogue.language)
         await self.transition("processing", generation)
-        self.reply_task = asyncio.create_task(self.respond(generation, action))
+        self.reply_task = asyncio.create_task(self.respond(generation, action, query=redact(transcript.text)))
 
     async def recover(self, generation: int, message: str):
         self.playing = False
@@ -346,12 +351,26 @@ class VoiceSession:
         choice = action.strip().lower()
         return choice if choice in PLAN_ACTIONS else "verify"
 
-    async def respond(self, generation: int, action: str | None, greeting: bool = False):
+    async def respond(self, generation: int, action: str | None, greeting: bool = False, query: str | None = None):
         try:
             language = self.dialogue.language
             stt_ms = round((monotonic() - self.ended_speech) * 1000) if self.ended_speech is not None else None
             plan_ms = None
-            if action is None:
+            grounded = None
+            if self.knowledge and query and action not in {"stop", "switch", "callback"}:
+                try:
+                    result = await self.knowledge(query, language, self.knowledge_project)
+                except (TimeoutError, SQLAlchemyError, ValueError):
+                    result = {"outcome": "abstain", "answer": ABSTAIN[language], "citations": [], "context_project_id": None}
+                if generation != self.epoch:
+                    return
+                if result["outcome"] != "no_match":
+                    grounded = result["answer"]
+                    if result["context_project_id"]:
+                        self.knowledge_project = result["context_project_id"]
+                    await self.event("knowledge", generation, outcome=result["outcome"],
+                                     citations=jsonable_encoder(result["citations"]))
+            if action is None and grounded is None:
                 start_plan = monotonic()
                 try:
                     action = await self.plan(language)
@@ -361,7 +380,7 @@ class VoiceSession:
                     await self.event("notice", generation, message="Coforge is temporarily unavailable. Using a local follow-up response.")
                     action = "verify"
                 plan_ms = round((monotonic() - start_plan) * 1000)
-            text = self.dialogue.render(action)
+            text = grounded if grounded is not None else self.dialogue.render(action)
             if action in {"verify", "callback"}:
                 await self.transition("escalation", generation)
             self.closing_after_playback = action == "stop"

@@ -7,6 +7,8 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket
 from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnect
 
+from app.database import set_tenant
+from app.knowledge.retrieval import retrieve
 from app.security import COOKIE, TOKEN_PATTERN, CurrentUser, current_principal
 from app.voice.engine import START, SessionExit, VoiceSession
 
@@ -92,7 +94,15 @@ async def browser_voice(ws: WebSocket):
             start = START.validate_json(payload)
         if start.voice not in config.voices or (start.language != "auto" and start.language not in config.languages):
             raise SessionExit("Choose a supported language and voice.", 1008)
-        engine = VoiceSession(ws, config, state.voice_providers, start)
+        async def knowledge(query, language, context_id):
+            async with asyncio.timeout(1.25), state.sessions() as db:
+                await set_tenant(db, principal.organization_id)
+                result = await retrieve(db, principal.organization_id, principal.user_id, query, language,
+                                        context_id=context_id, encoder=state.knowledge_encoder)
+                await db.commit()
+                return result
+
+        engine = VoiceSession(ws, config, state.voice_providers, start, knowledge=knowledge)
 
         async def verify_session():
             while True:

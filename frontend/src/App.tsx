@@ -8,12 +8,14 @@ import {
 import { ApiError, errorMessage, languageNames, post, request } from './api'
 import type { Account, Agent, DashboardData, Language, Readiness } from './api'
 import { VoicePlayground } from './voice/VoicePlayground'
+import { KnowledgeBase, RetrievalPlayground } from './knowledge/Knowledge'
 
-type Page = 'dashboard' | 'agents' | 'voice'
-const screen = (): Page => location.hash === '#agents' ? 'agents' : location.hash === '#voice' ? 'voice' : 'dashboard'
+const pages = ['dashboard', 'agents', 'voice', 'knowledge', 'retrieval'] as const
+type Page = typeof pages[number]
+const screen = (): Page => pages.find(page => location.hash === '#' + page) ?? 'dashboard'
 const planned = [
   ['Campaigns', Megaphone], ['Contacts and Leads', ContactRound],
-  ['Call History', Phone], ['Site Visits', CalendarDays], ['Knowledge Base', BookOpen],
+  ['Call History', Phone], ['Site Visits', CalendarDays],
   ['Analytics', ChartNoAxesCombined], ['Usage and Billing', ReceiptIndianRupee], ['Settings', Settings],
 ] as const
 
@@ -212,6 +214,10 @@ function Shell({ page, account, children, signOut, signingOut }: {
           ['voice', 'Voice Playground', AudioLines]] as const).map(([id, label, Icon]) =>
           <a key={id} className="nav-item" href={`#${id}`} aria-current={page === id ? 'page' : undefined}
             onClick={() => setMenu(false)}><Icon size={18} aria-hidden="true" />{label}</a>)}
+        {account.role === 'admin' && ([['knowledge', 'Knowledge Base', BookOpen],
+          ['retrieval', 'Retrieval Playground', Activity]] as const).map(([id, label, Icon]) =>
+          <a key={id} className="nav-item" href={'#' + id} aria-current={page === id ? 'page' : undefined}
+            onClick={() => setMenu(false)}><Icon size={18} aria-hidden="true" />{label}</a>)}
         <div className="planned-heading">Planned features</div>
         <ul>{planned.map(([label, Icon]) => <li className="nav-item planned" key={label}>
           <Icon size={17} aria-hidden="true" />{label}</li>)}</ul>
@@ -273,6 +279,9 @@ export function App() {
   return <Shell page={page} account={account} signOut={signOut} signingOut={signingOut}>
     {error && <p role="alert" className="error">{error}</p>}
     {page === 'agents' ? <AgentsView account={account} onExpired={expire} /> : page === 'voice'
-      ? <VoicePlayground onExpired={expire} /> : <DashboardView onExpired={expire} />}
+      ? <VoicePlayground onExpired={expire} /> : page === 'knowledge' || page === 'retrieval'
+      ? account.role !== 'admin' ? <p role="alert">Administrator access required.</p>
+        : page === 'knowledge' ? <KnowledgeBase onExpired={expire} /> : <RetrievalPlayground onExpired={expire} />
+      : <DashboardView onExpired={expire} />}
   </Shell>
 }

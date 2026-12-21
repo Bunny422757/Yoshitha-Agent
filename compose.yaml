@@ -53,6 +53,8 @@ services:
       - path: ./.voice.env
         required: false
     environment: *api-environment
+    volumes:
+      - ./.local/embeddings:/opt/knowledge-models:ro
     ports:
       - '127.0.0.1:8000:8000'
     depends_on:

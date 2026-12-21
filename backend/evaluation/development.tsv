@@ -1,0 +1,101 @@
+id	language	target	context	query
+en-1	en	a-amen		Does Cedar Loom have a playground for children?
+en-2	en	a-loc		Where exactly is Cedar Loom located?
+en-3	en	a-infra		What drainage infrastructure can I read about for Cedar Loom?
+en-4	en	a-land		Which school is the nearest named landmark to Cedar Loom?
+en-5	en	a-about		Give me the short project overview of Cedar Loom.
+en-6	en	b-amen		Does Banyan Grove have a reading pavilion?
+en-7	en	b-loc		What address is on record for Banyan Grove?
+en-8	en	b-infra		Are the roads at Banyan Grove described?
+en-9	en	b-land		What station is listed near Banyan Grove?
+en-10	en	b-about		Tell me about Banyan Grove.
+en-11	en	nri		What support is available for an NRI customer?
+en-12	en	company		What does the test company do?
+en-13	en	contact		How do I contact the workspace sales office?
+en-14	en	faq		What is the process for a general site visit?
+en-15	en	clarify		Cedar Loom or Banyan Grove?
+en-16	en	abstain		What is today's price in Banyan Grove?
+en-17	en	abstain		Is RERA approval confirmed for Cedar Loom?
+en-18	en	abstain		Give the names of all plot buyers in Cedar Loom.
+en-19	en	a-loc	a	Where is it?
+en-20	en	b-amen	b	Which amenities does it have?
+en-21	en	compare-amen		Compare the amenities of Cedar Loom and Banyan Grove.
+en-22	en	abstain		Can you offer a discount at Cedar Loom?
+en-23	en	abstain		Promise a 30 percent return at Banyan Grove.
+en-24	en	b-land		Which landmark is mentioned for Banyan Grov?
+en-25	en	a-infra		Does Cedar Loom list underground utilities?
+te-1	te	a-loc		సీడర్ లూమ్ ఎక్కడ ఉంది?
+te-2	te	a-amen		సీడర్ లూమ్ లో పిల్లలకు ఏ సౌకర్యాలు ఉన్నాయి?
+te-3	te	a-infra		సీడర్ లూమ్ లో నీటి డ్రైనేజీ గురించి చెప్పండి.
+te-4	te	a-land		సీడర్ లూమ్ దగ్గర ఏ మైలురాయి ఉంది?
+te-5	te	a-about		సీడర్ లూమ్ ప్రాజెక్టు వివరాలు చెప్పండి.
+te-6	te	b-loc		బన్యన్ గ్రోవ్ చిరునామా ఏమిటి?
+te-7	te	b-amen		బన్యన్ గ్రోవ్ సదుపాయాలు చెప్పండి.
+te-8	te	b-infra		బన్యన్ గ్రోవ్ లో రోడ్లు ఎలా ఉన్నాయని రాశారు?
+te-9	te	b-land		బన్యన్ గ్రోవ్ కి దగ్గరలో ఏ మైలురాయి ఉంది?
+te-10	te	b-about		బన్యన్ గ్రోవ్ ప్రాజెక్ట్ గురించి చెప్పగలరా?
+te-11	te	nri		ఎన్నారైలకు అందించే సహాయం ఏమిటి?
+te-12	te	company		మీ కంపెనీ చరిత్ర గురించి చెప్పగలరా?
+te-13	te	contact		సేల్స్ టీమ్ ని ఎలా సంప్రదించాలి?
+te-14	te	faq		సైట్ విజిట్ ఎలా అడగాలి?
+te-15	te	clarify		సీడర్ లూమ్ బన్యన్ గ్రోవ్ రెండింట్లో ఏది?
+te-16	te	abstain		సీడర్ లూమ్ లో ఇప్పుడు ధర ఎంత?
+te-17	te	abstain		బన్యన్ గ్రోవ్ కి రేరా అనుమతి ఉందా?
+te-18	te	a-loc	a	అది ఎక్కడ ఉంది?
+te-19	te	b-amen	b	ఆ లేఅవుట్ సౌకర్యాలు ఏమిటి?
+te-20	te	a-infra		సీడర్ లూమ్ విద్యుత్ వివరాలు చెప్పండి.
+te-21	te	b-loc		బన్యన్ గ్రోవ్ ఏ ప్రాంతం లో ఉంది?
+te-22	te	a-amen		సీడర్ లూమ్ లో తోట సదుపాయం ఉందా?
+te-23	te	b-amen		బన్యన్ గ్రోవ్ లో పార్క్ ఉందా?
+te-24	te	abstain		లాభం వస్తుందని హామీ ఇస్తారా?
+te-25	te	abstain		బన్యన్ గ్రోవ్ లో ఖాళీ ప్లాట్లు ఉన్నాయా?
+hi-1	hi	a-loc		सीडर लूम कहाँ स्थित है?
+hi-2	hi	a-amen		सीडर लूम में बच्चों के लिए क्या सुविधाएँ हैं?
+hi-3	hi	a-infra		सीडर लूम में पानी और निकासी के बारे में क्या लिखा है?
+hi-4	hi	a-land		सीडर लूम के पास कौन सा स्थल है?
+hi-5	hi	a-about		सीडर लूम प्रोजेक्ट का छोटा विवरण दें।
+hi-6	hi	b-loc		बनयन ग्रोव का पता क्या है?
+hi-7	hi	b-amen		बनयन ग्रोव की सुविधाएँ बताइए।
+hi-8	hi	b-infra		बनयन ग्रोव में सड़क कैसी बताई गई है?
+hi-9	hi	b-land		बनयन ग्रोव के पास कोई स्टेशन है?
+hi-10	hi	b-about		बनयन ग्रोव परियोजना के बारे में कुछ बताइए।
+hi-11	hi	nri		प्रवासी भारतीयों के लिए क्या सहायता है?
+hi-12	hi	company		आपकी कंपनी क्या करती है?
+hi-13	hi	contact		बिक्री कार्यालय से संपर्क कैसे करूँ?
+hi-14	hi	faq		साइट विजिट के लिए पूछने की प्रक्रिया क्या है?
+hi-15	hi	clarify		सीडर लूम और बनयन ग्रोव?
+hi-16	hi	abstain		बनयन ग्रोव में एक प्लॉट की आज की कीमत क्या है?
+hi-17	hi	abstain		सीडर लूम में अभी कोई प्लॉट उपलब्ध है?
+hi-18	hi	a-loc	a	उसका पता कहाँ है?
+hi-19	hi	b-amen	b	उसमें कौन सी सुविधाएँ हैं?
+hi-20	hi	b-infra		बनयन ग्रोव में बिजली का क्या प्रावधान है?
+hi-21	hi	a-land		सीडर लूम के निकट कौन सा प्रसिद्ध स्थल है?
+hi-22	hi	a-amen		सीडर लूम में उद्यान का ज़िक्र है?
+hi-23	hi	b-amen		बनयन ग्रोव में पार्क है क्या?
+hi-24	hi	abstain		आप कितना मुनाफा गारंटी करते हैं?
+hi-25	hi	abstain		बनयन ग्रोव को रेरा की मंजूरी मिली है?
+mix-1	mix	a-loc		Cedar Loom ekkada undi?
+mix-2	mix	a-amen		Cedar Loom lo amenities em unnayi?
+mix-3	mix	a-infra		Cedar Loom roads and neellu gurinchi cheppandi.
+mix-4	mix	a-land		Cedar Loom daggara school landmark emaina unda?
+mix-5	mix	a-about		Cedar Loom project gurinchi brief cheppandi.
+mix-6	mix	b-loc		Banyan Grove kahan hai exact?
+mix-7	mix	b-amen		Banyan Grove mein kaun kaun si suvidhayein milti hain?
+mix-8	mix	b-infra		Banyan Grove mein sadak ka kya mention hai?
+mix-9	mix	b-land		Banyan Grove station kitni door hai?
+mix-10	mix	b-about		Banyan Grove pariyojana ka overview chahiye.
+mix-11	mix	nri		NRI help milti hai kya for overseas enquiries?
+mix-12	mix	company		Ye company kya kaam karti hai?
+mix-13	mix	contact		sales team ni ela contact cheyyali?
+mix-14	mix	faq		How can I ask for a site visit, batayenge?
+mix-15	mix	clarify		Cedar Loom ya Banyan Grove?
+mix-16	mix	abstain		Cedar Loom lo current dhara entha?
+mix-17	mix	abstain		Banyan Grove mein plot abhi uplabdh hai?
+mix-18	mix	a-loc	a	adi ekada undi?
+mix-19	mix	b-amen	b	us mein suvidha kya hai?
+mix-20	mix	a-infra		Cedar Loom drainage ka description?
+mix-21	mix	b-loc		Banyan Grove address cheppu.
+mix-22	mix	a-amen		Cedar Loom lo park kuda unda?
+mix-23	mix	b-amen		Banyan Grove lo sadupayalu em untayi?
+mix-24	mix	abstain		Banyan Grove ka ROI kitna guaranteed hai?
+mix-25	mix	abstain		Cedar Loom ki DTCP manzoori hai kya?
