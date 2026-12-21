@@ -1,0 +1,142 @@
+import asyncio
+from contextlib import suppress
+from uuid import uuid4
+
+from anyio import CancelScope
+from fastapi import APIRouter, HTTPException, Request, WebSocket
+from pydantic import ValidationError
+from starlette.websockets import WebSocketDisconnect
+
+from app.security import COOKIE, TOKEN_PATTERN, CurrentUser, current_principal
+from app.voice.engine import START, SessionExit, VoiceSession
+
+router = APIRouter(prefix="/api/v1/voice")
+
+# Lease acquisition and expiry are atomic across workers. Use Redis time across hosts.
+ACQUIRE = """
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local ttl = tonumber(ARGV[1])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now)
+if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[2]) or redis.call('ZCARD', KEYS[2]) >= tonumber(ARGV[3]) then
+    return 0
+end
+if tonumber(redis.call('GET', KEYS[3]) or '0') >= tonumber(ARGV[4]) then return 0 end
+redis.call('INCR', KEYS[3])
+redis.call('EXPIRE', KEYS[3], 60, 'NX')
+for i = 1, 2 do
+    redis.call('ZADD', KEYS[i], now + ttl, ARGV[5])
+    redis.call('PEXPIRE', KEYS[i], ttl)
+end
+return 1
+"""
+
+
+@router.get("/options")
+async def voice_options(request: Request, principal: CurrentUser):
+    config = request.app.state.voice_settings
+    return {"enabled": principal.role in {"admin", "operator"}, "mode": config.mode, "llm_provider": config.selected_llm,
+            "languages": config.languages, "voices": list(config.voices), "duration_seconds": config.duration_seconds}
+
+
+@router.websocket("/session")
+async def browser_voice(ws: WebSocket):
+    state = ws.app.state
+    settings, config, cache = state.settings, state.voice_settings, state.redis
+    token = ws.cookies.get(COOKIE, "")
+    origins = ws.headers.getlist("origin")
+    if len(origins) != 1 or origins[0] not in settings.allowed_origins or not TOKEN_PATTERN.fullmatch(token):
+        await ws.close(code=1008)
+        return
+    try:
+        async with asyncio.timeout(5), state.sessions() as db:
+            principal = await current_principal(ws, db)
+    except HTTPException:
+        await ws.close(code=1008)
+        return
+    except Exception:
+        await ws.close(code=1013)
+        return
+    if principal.role not in {"admin", "operator"}:
+        await ws.close(code=1008)
+        return
+    prefix = f"{settings.redis_namespace}:voice"
+    user_scope = f"{principal.organization_id}:{principal.user_id}"
+    user_key, org_key = f"{prefix}:user:{user_scope}", f"{prefix}:org:{principal.organization_id}"
+    rate_key = f"{prefix}:starts:{user_scope}"
+    identifier = uuid4().hex
+    try:
+        active = await cache.eval(ACQUIRE, 3, user_key, org_key, rate_key,
+                                  (config.duration_seconds + 25) * 1000, config.concurrent_user,
+                                  config.concurrent_org, config.starts_per_minute, identifier)
+    except Exception:
+        await ws.close(code=1013)
+        return
+    if not active:
+        await ws.accept()
+        await ws.send_json({"type": "closed", "message": "The workspace voice session limit has been reached."})
+        await ws.close(code=1008)
+        return
+    engine = None
+    auth_task = None
+    disconnected = False
+    code = 1000
+    message = "Conversation ended."
+    try:
+        await ws.accept()
+        async with asyncio.timeout(7):
+            payload = await ws.receive_text()
+            if len(payload) > 2048:
+                raise SessionExit("Voice session setup is too large.", 1009)
+            start = START.validate_json(payload)
+        if start.voice not in config.voices or (start.language != "auto" and start.language not in config.languages):
+            raise SessionExit("Choose a supported language and voice.", 1008)
+        engine = VoiceSession(ws, config, state.voice_providers, start)
+
+        async def verify_session():
+            while True:
+                await asyncio.sleep(10)
+                try:
+                    async with asyncio.timeout(4), state.sessions() as db:
+                        latest = await current_principal(ws, db)
+                    if ((latest.user_id, latest.organization_id) == (principal.user_id, principal.organization_id)
+                            and latest.role in {"admin", "operator"}):
+                        continue
+                except Exception:
+                    pass
+                engine.finish("Sign in again to use the Voice Playground.", 1008)
+                return
+
+        auth_task = asyncio.create_task(verify_session())
+        await engine.run()
+    except SessionExit as error:
+        code, message = error.code, error.reason
+    except (ValidationError, KeyError):
+        code, message = 1003, "Invalid session setup. Select a language and voice, then retry."
+    except WebSocketDisconnect:
+        disconnected = True
+    except asyncio.CancelledError:
+        disconnected = True
+        raise
+    except TimeoutError:
+        code, message = 1013, "Voice connection timed out. Start a new session."
+    except Exception:
+        code, message = 1011, "Voice connection failed. Start a new session."
+    finally:
+        with CancelScope(shield=True):
+            if auth_task:
+                auth_task.cancel()
+                await asyncio.gather(auth_task, return_exceptions=True)
+            with suppress(Exception):
+                async with asyncio.timeout(2):
+                    async with cache.pipeline(transaction=True) as batch:
+                        await batch.zrem(user_key, identifier).zrem(org_key, identifier).execute()
+            if not disconnected:
+                with suppress(Exception):
+                    async with asyncio.timeout(2):
+                        final = {"type": "closed", "message": message, "state": "complete" if code == 1000 else "error"}
+                        if engine:
+                            final["usage"] = engine.usage.snapshot()
+                        await ws.send_json(final)
+                        await ws.close(code=code)

@@ -13,10 +13,13 @@ dependencies = [
     "pydantic-settings>=2.9,<3",
     "email-validator>=2.2,<3",
     "argon2-cffi>=25.1,<26",
+    "anyio>=4.10,<5",
+    "httpx2>=2,<3",
+    "websockets>=15,<17",
 ]
 
 [dependency-groups]
-dev = ["pytest>=8.3,<10", "httpx2>=2,<3"]
+dev = ["pytest>=8.3,<10"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

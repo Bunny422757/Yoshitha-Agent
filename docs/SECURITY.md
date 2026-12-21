@@ -13,4 +13,6 @@
 
 ## Before any real customer data or calls
 
+Phase 2 voice connections validate the browser origin and authenticated workspace role at admission and periodically recheck account authorization. Redis limits session starts and concurrent sessions. Audio and transcripts stay in the active session, with no persistence or retrieval endpoint. Live browser speech requires explicit backend configuration and a session budget. Review the [voice data-handling and provider notes](VOICE_ENGINE.md#isolation-and-data-handling) before authorizing a live test.
+
 Design audited account provisioning, reset, offboarding and MFA. Establish managed secret rotation, TLS between services, network restrictions, backups and restoration tests, retention and deletion workflows, and separate privileged operational access. Review access to phone numbers and transcripts, recording disclosures, outbound consent and suppression, and applicable Indian commercial communication and privacy obligations with the company and provider. Verify authorized provider webhook handling before accepting external traffic. [TRAI commercial communications overview](https://www.trai.gov.in/tcccpr)

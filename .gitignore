@@ -244,3 +244,5 @@ test-results/
 recordings/
 customer-data/
 compose.ca.local.yaml
+.voice.env
+voice-evidence/

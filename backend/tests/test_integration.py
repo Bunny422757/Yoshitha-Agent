@@ -1,7 +1,10 @@
 import os
 import secrets
 from pathlib import Path
+from time import sleep
 from uuid import uuid4
+
+from starlette.websockets import WebSocketDisconnect
 
 import psycopg
 import pytest
@@ -17,6 +20,8 @@ from app.database import SCHEMA_REVISION, selector_loop_factory
 from app.main import create_app
 from app.provision import provision_runtime
 from app.security import COOKIE, PASSWORD_HASHER, session_key
+from app.voice.config import VoiceSettings
+from test_voice import silence, tone
 
 pytestmark = pytest.mark.integration
 ORIGIN = "https://testserver"
@@ -83,7 +88,7 @@ def services():
 
 @pytest.fixture
 def client(services):
-    with TestClient(create_app(services[0]), base_url=ORIGIN,
+    with TestClient(create_app(services[0], VoiceSettings(mode="mock")), base_url=ORIGIN,
                     backend_options={"loop_factory": selector_loop_factory}) as client:
         yield client
 
@@ -91,6 +96,114 @@ def client(services):
 def sign_in(client, password, organization="alpha", email=ACCOUNT):
     return client.post("/api/v1/auth/login", headers={"Origin": ORIGIN},
                        json={"organization": organization, "email": email, "password": password})
+
+
+VOICE_URL = "wss://testserver/api/v1/voice/session"
+VOICE_START = {"type": "start", "language": "auto", "voice": "Standard"}
+
+
+def voice_message(socket, kind, *, predicate=lambda _: True):
+    import json
+
+    for _ in range(250):
+        message = socket.receive()
+        if message["type"] == "websocket.close":
+            raise AssertionError(f"Unexpected voice close: {message['code']}")
+        if message.get("text"):
+            frame = json.loads(message["text"])
+            if frame.get("type") == kind and predicate(frame):
+                return frame
+        elif kind == "pcm" and (audio := message.get("bytes")) and predicate(audio):
+            return audio
+    raise AssertionError(f"Missing voice event {kind}")
+
+
+def test_voice_authorization_and_concurrency(services, client):
+    _, _, _, _, _, password, _ = services
+    with pytest.raises(WebSocketDisconnect), client.websocket_connect(VOICE_URL, headers={"Origin": ORIGIN}):
+        pass
+    assert sign_in(client, password, email="viewer@example.com").status_code == 200
+    assert client.get("/api/v1/voice/options").json()["enabled"] is False
+    with pytest.raises(WebSocketDisconnect), client.websocket_connect(VOICE_URL, headers={"Origin": ORIGIN}):
+        pass
+    assert sign_in(client, password).status_code == 200
+    with pytest.raises(WebSocketDisconnect), client.websocket_connect(VOICE_URL, headers={"Origin": "https://foreign.example"}):
+        pass
+    with client.websocket_connect(VOICE_URL, headers={"Origin": ORIGIN}) as first:
+        first.send_json(VOICE_START)
+        assert voice_message(first, "ready")["mode"] == "mock"
+        with client.websocket_connect(VOICE_URL, headers={"Origin": ORIGIN}) as second:
+            assert "limit" in voice_message(second, "closed")["message"]
+        first.send_json({"type": "ping"})
+        voice_message(first, "pong")
+        first.send_json({"type": "end"})
+        assert voice_message(first, "closed")["state"] == "complete"
+    with client.websocket_connect(VOICE_URL, headers={"Origin": ORIGIN}) as new:
+        new.send_json(VOICE_START)
+        voice_message(new, "ready")
+        new.send_bytes(b"invalid")
+        assert "20 ms" in voice_message(new, "closed")["message"]
+
+
+def test_voice_audio_barge_in_and_isolated_sessions(services):
+    settings, _, _, _, _, password, _ = services
+    with (TestClient(create_app(settings, VoiceSettings(mode="mock", starts_per_minute=15)), base_url=ORIGIN,
+                     backend_options={"loop_factory": selector_loop_factory}) as alpha_client,
+          TestClient(create_app(settings, VoiceSettings(mode="mock", starts_per_minute=15)), base_url=ORIGIN,
+                     backend_options={"loop_factory": selector_loop_factory}) as beta_client):
+        assert sign_in(alpha_client, password, "alpha", "operator@example.com").status_code == 200
+        assert sign_in(beta_client, password, "beta", "operator@example.com").status_code == 200
+        with (alpha_client.websocket_connect(VOICE_URL, headers={"Origin": ORIGIN}) as first,
+              beta_client.websocket_connect(VOICE_URL, headers={"Origin": ORIGIN}) as second):
+            first.send_json(VOICE_START)
+            second.send_json(VOICE_START)
+            assert voice_message(first, "ready")["language"] == "te-IN"
+            assert voice_message(second, "ready")["language"] == "te-IN"
+            assert int.from_bytes(voice_message(first, "pcm")[:4], "little") == 0
+            for _ in range(8):
+                first.send_bytes(tone)
+                sleep(.012)
+            for _ in range(20):
+                first.send_bytes(silence)
+                sleep(.012)
+            assert voice_message(first, "interrupt")["generation"] == 1
+            assert voice_message(first, "partial")["generation"] == 1
+            synthetic = voice_message(first, "transcript", predicate=lambda event: event["role"] == "user")
+            assert "హైదరాబాద్" in synthetic["text"]
+            new_audio = voice_message(first, "pcm")
+            assert int.from_bytes(new_audio[:4], "little") == 1
+            voice_message(first, "reply_end")
+            first.send_json({"type": "mock_turn", "text": "Please speak Hindi", "language": "en-IN"})
+            assert voice_message(first, "transcript", predicate=lambda event: event["role"] == "user")["language"] == "hi-IN"
+            second.send_json({"type": "mock_turn", "text": "నా స్థలం", "language": "te-IN"})
+            assert voice_message(second, "transcript", predicate=lambda event: event["role"] == "user")["language"] == "te-IN"
+            for socket in (first, second):
+                socket.send_json({"type": "end"})
+                assert voice_message(socket, "closed")["usage"]["actual_inr"] == "0"
+
+
+def test_voice_idle_timeout_disconnect_and_rate_limit(services):
+    settings, _, _, _, org_b, password, cache = services
+    voice = VoiceSettings(mode="mock", idle_seconds=3, starts_per_minute=2)
+    with TestClient(create_app(settings, voice), base_url=ORIGIN,
+                    backend_options={"loop_factory": selector_loop_factory}) as client:
+        assert sign_in(client, password, "beta").status_code == 200
+        with client.websocket_connect(VOICE_URL, headers={"Origin": ORIGIN}) as session:
+            session.send_json(VOICE_START)
+            voice_message(session, "ready")
+            session.close()
+            org_key = f"{settings.redis_namespace}:voice:org:{org_b}"
+            for _ in range(40):
+                if not cache.zcard(org_key):
+                    break
+                sleep(.025)
+            assert cache.zcard(org_key) == 0
+        with client.websocket_connect(VOICE_URL, headers={"Origin": ORIGIN}) as session:
+            session.send_json(VOICE_START)
+            voice_message(session, "ready")
+            assert "inactivity" in voice_message(session, "closed")["message"]
+        with client.websocket_connect(VOICE_URL, headers={"Origin": ORIGIN}) as session:
+            assert "limit" in voice_message(session, "closed")["message"]
 
 
 def test_readiness_migration_and_vector(services, client):

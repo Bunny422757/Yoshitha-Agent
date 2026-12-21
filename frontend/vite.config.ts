@@ -11,6 +11,7 @@ export default defineConfig({
     proxy: Object.fromEntries(['/api', '/health'].map((prefix) => [prefix, {
       target: process.env.YA_API_PROXY ?? 'http://127.0.0.1:8000',
       changeOrigin: true,
+      ws: prefix === '/api',
     }])),
   },
   test: { environment: 'jsdom', include: ['src/**/*.test.tsx'] },

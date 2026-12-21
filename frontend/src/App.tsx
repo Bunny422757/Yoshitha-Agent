@@ -7,11 +7,12 @@ import {
 } from 'lucide-react'
 import { ApiError, errorMessage, languageNames, post, request } from './api'
 import type { Account, Agent, DashboardData, Language, Readiness } from './api'
+import { VoicePlayground } from './voice/VoicePlayground'
 
-type Page = 'dashboard' | 'agents'
-const screen = (): Page => location.hash === '#agents' ? 'agents' : 'dashboard'
+type Page = 'dashboard' | 'agents' | 'voice'
+const screen = (): Page => location.hash === '#agents' ? 'agents' : location.hash === '#voice' ? 'voice' : 'dashboard'
 const planned = [
-  ['Voice Playground', AudioLines], ['Campaigns', Megaphone], ['Contacts and Leads', ContactRound],
+  ['Campaigns', Megaphone], ['Contacts and Leads', ContactRound],
   ['Call History', Phone], ['Site Visits', CalendarDays], ['Knowledge Base', BookOpen],
   ['Analytics', ChartNoAxesCombined], ['Usage and Billing', ReceiptIndianRupee], ['Settings', Settings],
 ] as const
@@ -121,7 +122,7 @@ function DashboardView({ onExpired }: { onExpired: () => void }) {
         <dl className="status-list">
           <div><dt>PostgreSQL</dt><dd><StatusDot good={!!readiness?.checks.postgres} />{serviceStatus(readiness?.checks.postgres)}</dd></div>
           <div><dt>Redis</dt><dd><StatusDot good={!!readiness?.checks.redis} />{serviceStatus(readiness?.checks.redis)}</dd></div>
-          <div><dt>Voice providers</dt><dd>{data && Object.values(data.providers).every((mode) => mode === 'mock') ? 'Mock' : 'Unknown'}</dd></div>
+          <div><dt>Voice providers</dt><dd>{data?.providers.stt === 'live' ? 'Live' : data?.providers.stt === 'mock' ? 'Mock' : 'Unknown'}</dd></div>
           <div><dt>Outbound calls</dt><dd>{data ? data.live_calling_enabled ? 'Enabled' : 'Disabled' : 'Unknown'}</dd></div>
         </dl>
       </section>
@@ -207,7 +208,8 @@ function Shell({ page, account, children, signOut, signingOut }: {
         aria-expanded={menu} aria-controls="workspace-navigation" onClick={() => setMenu(!menu)}>
         {menu ? <X size={22} /> : <Menu size={22} />}</button></div>
       <nav id="workspace-navigation" aria-label="Workspace" className={menu ? 'navigation expanded' : 'navigation'}>
-        {([['dashboard', 'Dashboard', LayoutDashboard], ['agents', 'AI Agents', Bot]] as const).map(([id, label, Icon]) =>
+        {([['dashboard', 'Dashboard', LayoutDashboard], ['agents', 'AI Agents', Bot],
+          ['voice', 'Voice Playground', AudioLines]] as const).map(([id, label, Icon]) =>
           <a key={id} className="nav-item" href={`#${id}`} aria-current={page === id ? 'page' : undefined}
             onClick={() => setMenu(false)}><Icon size={18} aria-hidden="true" />{label}</a>)}
         <div className="planned-heading">Planned features</div>
@@ -270,6 +272,7 @@ export function App() {
   if (account === null) return <LoginView onLogin={setAccount} />
   return <Shell page={page} account={account} signOut={signOut} signingOut={signingOut}>
     {error && <p role="alert" className="error">{error}</p>}
-    {page === 'agents' ? <AgentsView account={account} onExpired={expire} /> : <DashboardView onExpired={expire} />}
+    {page === 'agents' ? <AgentsView account={account} onExpired={expire} /> : page === 'voice'
+      ? <VoicePlayground onExpired={expire} /> : <DashboardView onExpired={expire} />}
   </Shell>
 }

@@ -49,6 +49,9 @@ services:
 
   backend:
     build: ./backend
+    env_file:
+      - path: ./.voice.env
+        required: false
     environment: *api-environment
     ports:
       - '127.0.0.1:8000:8000'

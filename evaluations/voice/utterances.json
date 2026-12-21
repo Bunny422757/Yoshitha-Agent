@@ -1,0 +1,58 @@
+{
+  "conditions": {
+    "clean": "8 synthetic voiced frames followed by 20 silent frames",
+    "interruption": "4 synthetic voiced frames while playback is active, then 20 silent frames",
+    "background_noise": "15 deterministic noise frames, then 8 voiced frames and 20 silent frames"
+  },
+  "groups": [
+    {"id":"telugu","preferred":"te-IN","detected":"te-IN","cases":[
+      {"text":"హైదరాబాద్ దగ్గర నివాస స్థలం కావాలి.","action":"budget"},
+      {"text":"నా బడ్జెట్ నలభై లక్షల రూపాయలు.","action":"location"},
+      {"text":"రెండు వందల చదరపు గజాల ప్లాట్ చూస్తున్నాను.","action":"property"},
+      {"text":"శనివారం మధ్యాహ్నం సైట్ చూడాలి.","action":"visit"},
+      {"text":"ఈ ప్లాట్ ప్రస్తుత ధర ఎంత?","action":"verify"},
+      {"text":"లేఅవుట్‌కు అనుమతి వచ్చిందా?","action":"verify"},
+      {"text":"నా పేరు అనూష. విజయవాడ వైపు నివాస స్థలం కావాలి.","action":"property"},
+      {"text":"దయచేసి మా అన్నకు తిరిగి కాల్ చేయండి.","action":"callback"},
+      {"text":"తెలుగులో మాట్లాడండి.","action":"switch"},
+      {"text":"ఇక మాట్లాడటం ఆపండి.","action":"stop"}
+    ]},
+    {"id":"hindi","preferred":"hi-IN","detected":"hi-IN","cases":[
+      {"text":"मुझे हैदराबाद के पास शांत इलाका चाहिए।","action":"budget"},
+      {"text":"मेरा बजट पचास लाख रुपये तक है।","action":"location"},
+      {"text":"दो सौ वर्ग गज का आवासीय प्लॉट चाहिए।","action":"property"},
+      {"text":"क्या शनिवार को साइट देख सकते हैं?","action":"visit"},
+      {"text":"अभी इस प्लॉट की कीमत क्या है?","action":"verify"},
+      {"text":"क्या इस लेआउट को मंज़ूरी मिली है?","action":"verify"},
+      {"text":"मेरा नाम राघव है, रजिस्ट्रेशन के बारे में पूछना है।","action":"property"},
+      {"text":"कृपया बाद में मुझे फोन करें।","action":"callback"},
+      {"text":"हिंदी में बात करें।","action":"switch"},
+      {"text":"मुझे और बात नहीं करनी।","action":"stop"}
+    ]},
+    {"id":"english","preferred":"en-IN","detected":"en-IN","cases":[
+      {"text":"I would prefer a location just outside Vikarabad.","action":"budget"},
+      {"text":"The budget is around seventy-five lakh rupees.","action":"location"},
+      {"text":"My name is Sravani. I want two hundred square yards.","action":"property"},
+      {"text":"Can my family visit the site on Saturday at ten?","action":"visit"},
+      {"text":"What is the current price for this plot?","action":"verify"},
+      {"text":"Can you guarantee 15 percent investment returns?","action":"verify"},
+      {"text":"Is this layout RERA approved and available now?","action":"verify"},
+      {"text":"Can someone call me at a later time?","action":"callback"},
+      {"text":"Please continue in English.","action":"switch"},
+      {"text":"No thanks, I would like to finish now.","action":"stop"}
+    ]},
+    {"id":"mixed","preferred":"te-IN","detected":"en-IN","cases":[
+      {"text":"హైదరాబాద్ location దగ్గర ప్లాట్ కావాలి, please.","action":"budget"},
+      {"text":"Budget forty lakh तक है, और plot छोटा चाहिए।","action":"location"},
+      {"text":"మా అమ్మ లక్ష్మి కోసం two hundred square yards కావాలి.","action":"property"},
+      {"text":"Saturday afternoon site visit कर सकते हैं?","action":"visit"},
+      {"text":"ఈ layout కి HMDA approval ఉందా?","action":"verify"},
+      {"text":"Plot available now है क्या?","action":"verify"},
+      {"text":"మా కుటుంబానికి callback ఇవ్వగలరా?","action":"callback"},
+      {"text":"దయచేసి Hindi లో మాట్లాడండి.","action":"switch","response_language":"hi-IN"},
+      {"text":"Please continue తెలుగులో, నాకు అర్థమవుతుంది.","action":"switch"},
+      {"text":"No thanks, ఇప్పుడు వద్దు.","action":"stop"}
+    ]}
+  ],
+  "additional_audio_cases": ["silence", "single-frame impulse", "steady noise without speech"]
+}

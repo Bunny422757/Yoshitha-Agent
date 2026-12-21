@@ -1,6 +1,6 @@
 # Yoshitha Agent
 
-Local Phase 1 of Yoshitha Infra’s multilingual AI telecalling platform. The signed-in dashboard shows organization-specific counts, recent agent configurations, and service health. Administrators can create agent profiles with Telugu, Hindi, or English as their primary language. Voice and telephony providers are mock implementations. The application has no live calling endpoint.
+Yoshitha Infra’s multilingual AI assistant. The signed-in dashboard shows organization-specific counts, agent configurations, and service health. The Voice Playground supports browser-only sessions in Telugu, Hindi, English, or automatic language detection. It starts in local mock mode. Live browser voice has a separate backend opt-in. Telephony remains simulated.
 
 ## Start on Windows with Docker Desktop
 
@@ -62,7 +62,7 @@ uv run --no-sync python -m app.provision
 # Run for a fresh workspace only.
 uv run --no-sync python -m app.bootstrap --organization yoshitha --name 'Yoshitha Infra' --email admin@example.com
 Remove-Item Env:YA_MIGRATION_DATABASE_URL
-uv run --no-sync uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000 --loop app.database:selector_loop_factory --no-access-log --no-proxy-headers
+uv run --no-sync uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000 --loop app.database:selector_loop_factory --no-access-log --no-proxy-headers --ws websockets --ws-max-size 4096 --ws-max-queue 16 --ws-per-message-deflate false
 ```
 
 Psycopg’s async connection requires a selector loop on Windows. Docker’s Linux runtime uses Uvicorn’s default loop. [Psycopg async documentation](https://www.psycopg.org/psycopg3/docs/advanced/async.html)
@@ -124,3 +124,11 @@ try { npm.cmd run test:e2e } finally { Remove-Item Env:YA_E2E_PASSWORD; Remove-V
 | `YA_E2E_BROWSER_EXECUTABLE` | Optional path to an existing Chromium-compatible executable for local browser tests. |
 
 [Architecture](docs/ARCHITECTURE.md) · [Database schema](docs/DATABASE_SCHEMA.md) · [Security](docs/SECURITY.md) · [Roadmap](docs/DEVELOPMENT_ROADMAP.md)
+
+## Voice Playground
+
+After sign-in as an administrator or operator, open **Voice Playground** and select a language and voice. **Start conversation** requests microphone access. **Start with simulated input** uses a typed fixture with selectable simulated language and exercises the same session and playback pipeline. The microphone path in mock mode produces a fixed sample transcript. Playback uses diagnostic tones, and the UI identifies mock sessions. Use Chrome or Edge at the loopback dashboard URL for local tests.
+
+See [Voice engine setup, privacy, and evaluation](docs/VOICE_ENGINE.md) for live-mode opt-in, rates, provider credentials and test methodology.
+
+The LLM defaults to mock. Coforge is paused behind `COFORGE_ENABLED=false`, with the [Coforge AI Studio adapter and setup guide](docs/COFORGE_LLM.md) retained for future use. Live speech can use the mock LLM. Select `LLM_PROVIDER=sarvam` explicitly to use Sarvam for conversation planning.

@@ -17,12 +17,34 @@ class Transcript:
     text: str
     language: Language
     final: bool
+    confidence: float | None = None
 
 
 @dataclass(frozen=True)
 class Message:
     role: Literal["system", "user", "assistant"]
     text: str
+
+
+@dataclass(frozen=True)
+class ProviderUsage:
+    audio_seconds: float = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
+class StreamingRecognition(Protocol):
+    def recognize(self, frames: AsyncIterator[bytes], audio: AudioFormat,
+                  language: Language | None = None) -> AsyncIterator[Transcript | ProviderUsage]: ...
+
+
+class ConfigurableSynthesis(Protocol):
+    def synthesize(self, text: str, language: Language, audio: AudioFormat, *,
+                   voice: str, pace: float) -> AsyncIterator[bytes]: ...
+
+
+class MeteredLanguageModel(Protocol):
+    def generate(self, messages: Sequence[Message], language: Language) -> AsyncIterator[str | ProviderUsage]: ...
 
 
 class SpeechRecognition(Protocol):

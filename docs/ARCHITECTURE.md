@@ -33,4 +33,6 @@ Yoshitha Infra describes property development in Telangana and Andhra Pradesh, w
 
 ## Growth path
 
+Phase 2 adds the [browser voice pipeline](VOICE_ENGINE.md) to the existing API process. The browser uses an AudioWorklet and bounded WebSocket audio frames. Each authenticated connection owns its VAD, conversation state and generation IDs. An explicit provider setting selects local mocks or Sarvam streaming adapters. Redis coordinates session admission across API workers and the existing PostgreSQL schema continues to protect tenant data.
+
 Keep lead management, consent, appointments, retrieval, analytics, billing and telephony in the modular backend. Introduce a separate process for async jobs when dispatch or ingestion needs its own scaling and failure handling. Use PostgreSQL as the durable source, an outbox to publish committed work, and Redis for queue delivery and short-lived state. Workers acknowledge messages after idempotent processing and recover abandoned work. Version events around call lifecycle stages and usage records. A future voice process owns each WebSocket, cancels in-flight generation on interruption, and records turn-level latency and provider usage independently of the dashboard.

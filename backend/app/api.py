@@ -108,9 +108,12 @@ async def dashboard(request: Request, principal: CurrentUser, db: DB):
     recent = (await db.scalars(select(Agent).where(Agent.organization_id == org)
                               .order_by(Agent.created_at.desc(), Agent.id.desc()).limit(5))).all()
     settings = request.app.state.settings
+    voice_config = request.app.state.voice_settings
+    voice_mode = voice_config.mode
     return Dashboard(**counts.mappings().one(), recent_agents=[AgentView.model_validate(agent) for agent in recent],
-                     providers={"stt": settings.stt_provider, "tts": settings.tts_provider,
-                                "llm": settings.llm_provider, "telephony": settings.telephony_provider},
+                     providers={"stt": voice_mode, "tts": voice_mode,
+                                "llm": "mock" if voice_config.selected_llm == "mock" else "live",
+                                "telephony": settings.telephony_provider},
                      live_calling_enabled=settings.live_calling_enabled)
 
 
