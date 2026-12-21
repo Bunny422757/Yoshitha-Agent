@@ -1,0 +1,82 @@
+name: yoshitha-agent
+
+x-api-environment: &api-environment
+  YA_DATABASE_URL: postgresql+psycopg://yoshitha_app:${POSTGRES_APP_PASSWORD:?Run the local setup script}@db:5432/yoshitha
+  YA_REDIS_URL: redis://:${REDIS_PASSWORD:?Run the local setup script}@redis:6379/0
+  YA_ALLOWED_ORIGINS: '["http://127.0.0.1:5173","http://localhost:5173"]'
+  YA_SECURE_COOKIE: 'false'
+  YA_LIVE_CALLING_ENABLED: 'false'
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: yoshitha_migrator
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?Run the local setup script}
+      POSTGRES_DB: yoshitha
+    ports:
+      - '127.0.0.1:55432:5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -U, yoshitha_migrator, -d, yoshitha]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7.4-alpine
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Run the local setup script}
+    command: ['sh', '-c', 'exec redis-server --save "" --appendonly no --requirepass "$$REDIS_PASSWORD"']
+    ports:
+      - '127.0.0.1:56379:6379'
+    healthcheck:
+      test: [CMD-SHELL, 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    build: ./backend
+    environment:
+      <<: *api-environment
+      YA_MIGRATION_DATABASE_URL: postgresql+psycopg://yoshitha_migrator:${POSTGRES_ADMIN_PASSWORD:?Run the local setup script}@db:5432/yoshitha
+    command: ['sh', '-c', 'alembic upgrade head && python -m app.provision']
+    depends_on:
+      db:
+        condition: service_healthy
+
+  backend:
+    build: ./backend
+    environment: *api-environment
+    ports:
+      - '127.0.0.1:8000:8000'
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, python, -c, 'from urllib.request import urlopen; urlopen("http://127.0.0.1:8000/health/ready", timeout=4)']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  frontend:
+    build: ./frontend
+    environment:
+      YA_API_PROXY: http://backend:8000
+    ports:
+      - '127.0.0.1:5173:5173'
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, node, -e, 'Promise.all(["/", "/health/live"].map(path => fetch("http://127.0.0.1:5173" + path))).then(responses => { if (responses.some(response => !response.ok)) process.exit(1) }).catch(() => process.exit(1))']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  postgres_data:

@@ -221,3 +221,26 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Yoshitha Agent local artifacts
+.env.*
+!.env.example
+.local/
+node_modules/
+playwright-report/
+test-results/
+*.sqlite*
+*.dump
+*.bak
+*.db
+*.db-wal
+*.db-shm
+*.wav
+*.mp3
+*.ogg
+*.flac
+*.m4a
+*.opus
+recordings/
+customer-data/
+compose.ca.local.yaml
