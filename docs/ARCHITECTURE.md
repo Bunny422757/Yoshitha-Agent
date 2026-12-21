@@ -18,7 +18,7 @@ flowchart LR
 - `app/security.py`, `app/database.py` and `app/observability.py` handle authenticated principals, roles, tenant context, rate limiting, auditing, and structured request logs. Writes and their agent audit entries commit in one PostgreSQL transaction.
 - `app/models.py` and `alembic/` define durable organization, telecalling, real estate and financial records. Redis is currently ephemeral. No queue consumer, campaign scheduler, or event publisher is running.
 - `app/providers.py` defines typed contracts for streamed STT, streamed TTS, streamed LLM generation, and a telephony request receipt. The injected mock bundle yields fixed multilingual transcript and response text, silent audio, and a simulated receipt. The application exposes no mock call button or telephony network route.
-- `frontend/` uses React, Vite, TypeScript and Tailwind. The dashboard, agent configuration, Voice Playground, Knowledge Base and Retrieval Playground are active. Campaigns, Contacts and Leads, Call History, Site Visits, Analytics, Usage and Billing, and Settings are labeled as planned.
+- `frontend/` uses React, Vite, TypeScript and Tailwind. The dashboard, agent configuration, Voice Playground, Knowledge Base, Retrieval Playground, Telephony Playground and Call History are active. Campaigns, Contacts and Leads, Site Visits, Analytics, Usage and Billing, and Settings are labeled as planned.
 
 ## Business context and knowledge quality
 

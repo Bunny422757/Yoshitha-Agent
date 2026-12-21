@@ -1,0 +1,51 @@
+import { randomUUID } from 'node:crypto'
+import { expect, test } from '@playwright/test'
+
+test('runs an answered simulation and shows the masked call in history', async ({ page, context }) => {
+  const { YA_E2E_ORGANIZATION, YA_E2E_EMAIL, YA_E2E_PASSWORD, YA_E2E_TELEPHONE_EVIDENCE } = process.env
+  if (!YA_E2E_ORGANIZATION || !YA_E2E_EMAIL || !YA_E2E_PASSWORD) throw new Error('Configure a synthetic administrator.')
+  await page.goto('/')
+  await page.getByLabel('Workspace slug').fill(YA_E2E_ORGANIZATION)
+  await page.getByLabel('Email').fill(YA_E2E_EMAIL)
+  await page.getByLabel('Password').fill(YA_E2E_PASSWORD)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
+  const origin = new URL(page.url()).origin
+  const agentName = 'Simulation QA ' + randomUUID().slice(0, 6)
+  const agent = await context.request.post('/api/v1/agents', {
+    headers: { Origin: origin }, data: { name: agentName, language: 'en-IN' },
+  })
+  expect(agent.status()).toBe(201)
+
+  await page.getByRole('link', { name: 'Telephony Playground' }).click()
+  await expect(page.getByRole('heading', { name: 'Telephony Playground' })).toBeVisible()
+  const seed = page.getByRole('button', { name: 'Create synthetic contacts' })
+  await expect(seed).toBeVisible()
+  await seed.click()
+  await page.getByLabel('AI agent').selectOption({ label: agentName })
+  await page.getByLabel('Synthetic contact').selectOption({ index: 1 })
+  await page.getByLabel('Preferred language').selectOption('en-IN')
+  await page.getByRole('button', { name: 'Start simulated call' }).click()
+  await page.getByRole('button', { name: 'Simulate answer' }).click()
+  await page.getByRole('button', { name: 'Connect simulated audio' }).click()
+  const conversation = page.getByRole('log', { name: 'Telephone conversation' })
+  await expect(conversation).toContainText('Yoshitha Infra’s AI assistant')
+  await page.getByLabel('Simulated customer dialogue').fill('Yes')
+  await page.getByRole('button', { name: 'Send dialogue' }).click()
+  await expect(conversation).toContainText('How can I help')
+  await page.getByLabel('Simulated customer dialogue').fill('Please call back')
+  await page.getByRole('button', { name: 'Send dialogue' }).click()
+  await expect(conversation).toContainText('recorded your request')
+  await expect(page.locator('.phone-summary dd').first()).toHaveText('in progress')
+  if (YA_E2E_TELEPHONE_EVIDENCE) await page.screenshot({ path: YA_E2E_TELEPHONE_EVIDENCE + '/telephony-playground.png', fullPage: true })
+  await page.getByRole('button', { name: 'End simulated call' }).click()
+  await page.getByRole('navigation', { name: 'Workspace' }).getByRole('link', { name: 'Call History' }).click()
+  const row = page.getByRole('row').filter({ hasText: agentName })
+  await expect(row).toContainText('completed')
+  await expect(row).toContainText('pending')
+  await row.getByRole('button').click()
+  await expect(page.getByRole('region', { name: 'Call detail' })).toContainText('callback requested')
+  if (YA_E2E_TELEPHONE_EVIDENCE) await page.screenshot({ path: YA_E2E_TELEPHONE_EVIDENCE + '/call-history.png', fullPage: true })
+  await page.setViewportSize({ width: 390, height: 844 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+})

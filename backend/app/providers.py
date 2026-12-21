@@ -68,6 +68,7 @@ class CallReceipt:
 
 class Telephony(Protocol):
     async def request_call(self, destination: str, job_id: UUID) -> CallReceipt: ...
+    async def end_call(self, reference: str) -> None: ...
 
 
 MOCK_TEXT = {
@@ -112,6 +113,10 @@ class MockLanguageModel:
 class MockTelephony:
     async def request_call(self, destination: str, job_id: UUID) -> CallReceipt:
         return CallReceipt(reference=f"mock-{job_id}", simulated=True)
+
+    async def end_call(self, reference: str) -> None:
+        if not reference.startswith("mock-"):
+            raise ValueError("Invalid simulated reference")
 
 
 @dataclass(frozen=True)

@@ -4,6 +4,7 @@ from sqlalchemy import create_engine, pool
 from app.config import Settings
 from app.models import Base
 from app.knowledge import models as knowledge_models
+from app.telephony import models as telephony_models
 
 settings = Settings()
 dsn = (settings.migration_database_url or settings.database_url).get_secret_value()

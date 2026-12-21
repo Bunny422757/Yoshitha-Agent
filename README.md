@@ -6,6 +6,10 @@ Phase 3 adds an administrator Knowledge Base and Retrieval Playground. The voice
 
 [Phase 3 implementation and verification report](docs/PHASE_3_REPORT.md)
 
+Phase 4 adds **Telephony Playground** and **Call History** for authenticated simulated inbound and outbound calls. An administrator can create fictional fixture contacts, select an agent, answer a simulated call, connect media, and review call outcomes. The simulator uses the same approved knowledge as the browser voice engine. [Telephony architecture](docs/TELEPHONY_ARCHITECTURE.md) · [Call lifecycle](docs/CALL_LIFECYCLE.md) · [Plivo contract and activation](docs/PLIVO_INTEGRATION.md) · [Telephony security](docs/TELEPHONY_SECURITY.md)
+
+[Phase 4 report](docs/PHASE_4_REPORT.md) · [Simulated load and retrieval evaluation](docs/TELEPHONY_EVALUATION.md)
+
 ## Start on Windows with Docker Desktop
 
 Use Docker Desktop with Linux containers and the Docker Compose plugin, then run these commands in PowerShell from the repository root.
@@ -154,6 +158,8 @@ try { npm.cmd run test:e2e } finally { Remove-Item Env:YA_E2E_PASSWORD; Remove-V
 [Architecture](docs/ARCHITECTURE.md) · [Database schema](docs/DATABASE_SCHEMA.md) · [Security](docs/SECURITY.md) · [Roadmap](docs/DEVELOPMENT_ROADMAP.md)
 
 ## Voice Playground
+
+For telephone simulations, use the loopback dashboard, select an existing agent, and use **Create synthetic contacts** in Telephony Playground. After a simulated answer, select **Connect simulated audio**, then enter `Yes` to accept the AI disclosure and continue. Call History shows the timeline and pending requests. An administrator can export up to 1,000 masked records. The simulator works without Plivo credentials or an embedding installation.
 
 After sign-in as an administrator or operator, open **Voice Playground** and select a language and voice. **Start conversation** requests microphone access. **Start with simulated input** uses a typed fixture with selectable simulated language and exercises the same session and playback pipeline. The microphone path in mock mode produces a fixed sample transcript. Playback uses diagnostic tones, and the UI identifies mock sessions. Use Chrome or Edge at the loopback dashboard URL for local tests.
 

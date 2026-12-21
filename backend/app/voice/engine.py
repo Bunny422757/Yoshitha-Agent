@@ -64,8 +64,11 @@ class Utterance:
 
 
 class VoiceSession:
-    def __init__(self, ws: WebSocket, config: VoiceSettings, providers: VoiceProviders, start: Start, knowledge=None):
+    def __init__(self, ws: WebSocket, config: VoiceSettings, providers: VoiceProviders, start: Start, knowledge=None,
+                 telephone_handler=None, greeting_text=None, input_queue_wait=0.0):
         self.knowledge = knowledge
+        self.telephone_handler, self.greeting_text = telephone_handler, greeting_text
+        self.input_queue_wait = input_queue_wait
         self.knowledge_project = None
         self.ws, self.config, self.providers = ws, config, providers
         self.voice = config.voices[start.voice]
@@ -107,7 +110,7 @@ class VoiceSession:
         await self.event("ready", mode=self.config.mode, language=self.dialogue.language,
                          input_rate=self.config.input_rate, output_rate=self.config.output_rate,
                          usage=self.usage.snapshot())
-        self.reply_task = asyncio.create_task(self.respond(self.epoch, "greet", True))
+        self.reply_task = asyncio.create_task(self.respond(self.epoch, "greet", True, direct_text=self.greeting_text))
         tasks = [asyncio.create_task(function()) for function in (self.receive, self.process_audio, self.watch)]
         try:
             completed, _ = await asyncio.wait([self.finished, *tasks], return_when=asyncio.FIRST_COMPLETED)
@@ -152,8 +155,13 @@ class VoiceSession:
                 if item.type == "end":
                     raise SessionExit("Conversation ended.")
             if self.incoming.full():
-                raise SessionExit("Voice audio backed up. Start a new session when the connection is stable.", 1013)
-            self.incoming.put_nowait(item)
+                try:
+                    async with asyncio.timeout(self.input_queue_wait):
+                        await self.incoming.put(item)
+                except TimeoutError:
+                    raise SessionExit("Voice audio backed up. Start a new session when the connection is stable.", 1013) from None
+            else:
+                self.incoming.put_nowait(item)
 
     async def watch(self):
         while True:
@@ -294,7 +302,13 @@ class VoiceSession:
         await self.event("transcript", generation, role="user", text=redact(transcript.text),
                          language=self.dialogue.language)
         await self.transition("processing", generation)
-        self.reply_task = asyncio.create_task(self.respond(generation, action, query=redact(transcript.text)))
+        query = redact(transcript.text)
+        override = await self.telephone_handler(query, self.dialogue.language) if self.telephone_handler else None
+        if override:
+            direct, close = override
+            self.reply_task = asyncio.create_task(self.respond(generation, "stop" if close else "verify", direct_text=direct))
+        else:
+            self.reply_task = asyncio.create_task(self.respond(generation, action, query=query))
 
     async def recover(self, generation: int, message: str):
         self.playing = False
@@ -351,12 +365,13 @@ class VoiceSession:
         choice = action.strip().lower()
         return choice if choice in PLAN_ACTIONS else "verify"
 
-    async def respond(self, generation: int, action: str | None, greeting: bool = False, query: str | None = None):
+    async def respond(self, generation: int, action: str | None, greeting: bool = False, query: str | None = None,
+                      direct_text: str | None = None):
         try:
             language = self.dialogue.language
             stt_ms = round((monotonic() - self.ended_speech) * 1000) if self.ended_speech is not None else None
             plan_ms = None
-            grounded = None
+            grounded = direct_text
             if self.knowledge and query and action not in {"stop", "switch", "callback"}:
                 try:
                     result = await self.knowledge(query, language, self.knowledge_project)

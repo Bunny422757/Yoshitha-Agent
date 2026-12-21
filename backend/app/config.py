@@ -56,7 +56,7 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_security(self) -> "Settings":
         if self.live_calling_enabled:
-            raise ValueError("Live calling is unavailable in Phase 1")
+            raise ValueError("Live calling is unavailable in this release")
         if not self.trusted_hosts or any("*" in host or not host for host in self.trusted_hosts):
             raise ValueError("Configure explicit trusted hosts")
         for origin in self.allowed_origins:

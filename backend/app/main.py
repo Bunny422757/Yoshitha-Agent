@@ -23,14 +23,20 @@ from app.knowledge.routes import router as knowledge_router
 from app.observability import configure_logging
 from app.providers import mock_providers
 from app.security import PASSWORD_HASHER
+from app.telephony.config import TelephonySettings
+from app.telephony.routes import router as telephone_router
+from app.telephony.service import TelephoneService
+from app.telephony.websocket import router as telephone_media_router
 from app.voice.adapters import providers_for
 from app.voice.config import VoiceSettings
 from app.voice.routes import router as voice_router
 
 
-def create_app(settings: Settings | None = None, voice_settings: VoiceSettings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, voice_settings: VoiceSettings | None = None,
+               phone_settings: TelephonySettings | None = None) -> FastAPI:
     settings = settings or Settings()
     voice_settings = voice_settings or VoiceSettings()
+    phone_settings = phone_settings or TelephonySettings()
     logger = configure_logging(settings.log_level)
 
     @asynccontextmanager
@@ -41,6 +47,7 @@ def create_app(settings: Settings | None = None, voice_settings: VoiceSettings |
         app.state.dummy_hash = await asyncio.to_thread(PASSWORD_HASHER.hash, secrets.token_urlsafe(32))
         app.state.password_slots = asyncio.Semaphore(4)
         app.state.providers = mock_providers(settings.llm_model)
+        worker = None
         try:
             app.state.knowledge_encoder = await asyncio.to_thread(local_encoder)
             app.state.knowledge_parser_slots = asyncio.Semaphore(2)
@@ -49,8 +56,18 @@ def create_app(settings: Settings | None = None, voice_settings: VoiceSettings |
                                           timeout=voice_settings.provider_timeout_seconds) as voice_http:
                 app.state.voice_settings = voice_settings
                 app.state.voice_providers = providers_for(voice_settings, voice_http)
+                app.state.phone_voice = VoiceSettings(mode="mock", llm_provider="mock", coforge_enabled=False,
+                    duration_seconds=phone_settings.call_seconds, input_rate=8000, output_rate=24000,
+                    session_budget_inr=max(phone_settings.voice_reserve_inr, 0.000001))
+                app.state.phone_voice_providers = providers_for(app.state.phone_voice, voice_http)
+                app.state.telephone = TelephoneService(app.state.sessions, app.state.redis, settings.redis_namespace,
+                                                       phone_settings, logger)
+                worker = asyncio.create_task(app.state.telephone.worker())
                 yield
         finally:
+            if worker:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
             await app.state.redis.aclose()
             await engine.dispose()
 
@@ -123,4 +140,6 @@ def create_app(settings: Settings | None = None, voice_settings: VoiceSettings |
     app.include_router(router)
     app.include_router(voice_router)
     app.include_router(knowledge_router)
+    app.include_router(telephone_router)
+    app.include_router(telephone_media_router)
     return app

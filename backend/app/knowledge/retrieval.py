@@ -18,6 +18,14 @@ CLARIFY = {"en-IN": "Which project do you mean?", "te-IN": "మీరు ఏ ప
            "hi-IN": "आप किस प्रोजेक्ट की बात कर रहे हैं?"}
 ACCORDING = {"en-IN": "According to the verified records", "te-IN": "నిర్ధారించిన వివరాల ప్రకారం",
              "hi-IN": "पुष्टि किए गए रिकॉर्ड के अनुसार"}
+COMMERCE_ABSTAIN = {
+    "price": {"en-IN": "I don’t have confirmed information about the current price. Would you like help from the sales team?",
+              "te-IN": "ప్రస్తుత ధర నాకు నిర్ధారణ కాలేదు. మా సేల్స్ టీమ్ సహాయం కావాలా?",
+              "hi-IN": "अभी की कीमत की पुष्टि मेरे पास नहीं है। क्या हमारी सेल्स टीम आपकी मदद करे?"},
+    "availability": {"en-IN": "I don’t have confirmed information about availability. Would you like help from the sales team?",
+                     "te-IN": "ఏ ప్లాట్లు అందుబాటులో ఉన్నాయో నిర్ధారణ కాలేదు. మా సేల్స్ టీమ్ సహాయం కావాలా?",
+                     "hi-IN": "कौन से प्लॉट उपलब्ध हैं, इसकी पुष्टि मेरे पास नहीं है। क्या हमारी सेल्स टीम आपकी मदद करे?"},
+}
 APPOINTMENT_NOTICE = {
     "en-IN": "Our team still needs to confirm a booking.",
     "te-IN": "బుకింగ్‌ను మా బృందం ఇంకా నిర్ధారించాలి.",
@@ -116,7 +124,7 @@ async def retrieve(db, org, actor, query, language="en-IN", *, project_id=None, 
     if not matches and (project_id or context_id):
         matches = [item for item in inventory if item["id"] == (project_id or context_id)]
     primary = matches[0]["id"] if len(matches) == 1 else None
-    result = {"answer": ABSTAIN[language], "outcome": "abstain", "topic": topic, "method": method,
+    result = {"answer": COMMERCE_ABSTAIN.get(topic, ABSTAIN)[language], "outcome": "abstain", "topic": topic, "method": method,
               "mode": "preview" if preview else "approved", "context_project_id": primary, "projects": matches,
               "citations": [], "hits": [], "semantic_available": encoder is not None}
 

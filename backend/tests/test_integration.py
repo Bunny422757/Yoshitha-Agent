@@ -410,3 +410,196 @@ def test_login_rate_limit_and_allowed_preflight(services):
         assert sign_in(client, "incorrect").status_code == 401
         limited = sign_in(client, password)
         assert limited.status_code == 429 and int(limited.headers["Retry-After"]) > 0
+
+
+def test_telephone_workflow_tenant_eligibility_media_and_no_double_billing(services, client):
+    import json
+    from time import monotonic
+
+    _, admin, runtime, org_a, _, password, _ = services
+    base = "/api/v1/telephony"
+    headers = {"Origin": ORIGIN}
+    with psycopg.connect(native_dsn(admin)) as control:
+        control.execute("INSERT INTO contacts (id, organization_id, display_name, phone_e164) VALUES (%s,%s,%s,%s) "
+                        "ON CONFLICT (organization_id, phone_e164) DO NOTHING",
+                        (uuid4(), org_a, "Legacy synthetic-number fixture", "+12025550101"))
+    def write(path, data=None):
+        return client.post(base + path, headers=headers, json=data)
+    def get(path):
+        result = client.get(base + path)
+        assert result.status_code == 200, result.text
+        return result.json()
+    def wait_state(call, status):
+        until = monotonic() + 8
+        while monotonic() < until:
+            item = get(f"/calls/{call}")
+            if item["status"] == status:
+                return item
+            sleep(.12)
+        raise AssertionError((status, item))
+    def frame(ws, predicate):
+        for _ in range(100):
+            data = ws.receive_json()
+            if predicate(data):
+                return data
+        raise AssertionError("Missing telephone event")
+
+    assert client.get(base + "/calls").status_code == 401
+    assert sign_in(client, password, email="operator@example.com").status_code == 200
+    assert write("/fixtures").status_code == 403
+    assert sign_in(client, password).status_code == 200
+    assert write("/fixtures?amount=6").status_code == 200
+    receipt = client.post("/api/v1/agents", headers=headers, json={"name":"Synthetic phone agent", "language":"en-IN"})
+    assert receipt.status_code == 201, receipt.text
+    agent = receipt.json()["id"]
+    contacts = get("/options")["contacts"]
+    assert len(contacts) == 5 and all(not item["masked_number"].endswith("0101") for item in contacts)
+    assert all("+1202" not in json.dumps(item) for item in contacts)
+    def start(contact, key=None, **extras):
+        return write("/calls", {"agent_id":agent, "contact_id":contact["id"],
+                                "key":key or uuid4().hex, "language":"en-IN", **extras})
+
+    assert start(contacts[1], category="promotional").status_code == 409
+    assert write(f"/contacts/{contacts[1]['id']}/consent", {"category":"service","decision":"withdrawn",
+                 "source":"synthetic_test_confirmation"}).status_code == 200
+    assert start(contacts[1]).json()["detail"] == "consent_required"
+    assert client.post(base + "/calls", json={}).status_code == 403
+    key = uuid4().hex
+    publish = client.app.state.telephone.publish
+
+    async def drop_initial_wakeup(item):
+        if item.status != "queued":
+            await publish(item)
+
+    client.app.state.telephone.publish = drop_initial_wakeup
+    try:
+        response = start(contacts[0], key)
+    finally:
+        client.app.state.telephone.publish = publish
+    assert response.status_code == 200, response.text
+    call = response.json()["id"]
+    # Recover from PostgreSQL after the first dispatch notification is lost.
+    wait_state(call, "ringing")
+    assert start(contacts[0], key).json()["id"] == call
+    assert start(contacts[2], key).status_code == 409
+    assert start(contacts[0]).status_code == 409
+    evidence = client.post("/api/v1/knowledge/documents/upload", headers=headers | {
+        "Content-Type": "application/octet-stream", "X-Document-Name": "phone-approved-fixture.txt",
+    }, content=b"# Company\nSynthetic sales workspace answers questions about fictional residential layouts.")
+    assert evidence.status_code == 200
+    document_id = evidence.json()["document"]["id"]
+    for phase in ("pending_review", "approved"):
+        assert client.post(f"/api/v1/knowledge/documents/{document_id}/review", headers=headers,
+                           json={"status": phase}).status_code == 200
+    assert not write(f"/calls/{call}/event", {"key":"early-complete", "target":"completed"}).json()["applied"]
+    received = write(f"/calls/{call}/event", {"key":"answered-123", "target":"answered"})
+    assert received.json() == {"applied": True, "status":"answered"}
+    assert not write(f"/calls/{call}/event", {"key":"answered-123","target":"answered"}).json()["applied"]
+    assert not write(f"/calls/{call}/event", {"key":"late-ringing123","target":"ringing"}).json()["applied"]
+    answered = get(f"/calls/{call}")
+
+    with client.websocket_connect(f"wss://testserver{base}/media/{call}", headers=headers) as ws:
+        stream = uuid4().hex
+        ws.send_json({"event":"start","start":{"callId":answered["provider_reference"],"streamId":stream,
+            "tracks":["inbound"],"mediaFormat":{"encoding":"audio/x-mulaw","sampleRate":8000}}})
+        frame(ws, lambda m:m.get("event") == "playAudio")
+        greeting = frame(ws, lambda m:m.get("event") == "checkpoint")
+        ws.send_json(greeting | {"event":"playedStream"})
+        assert write(f"/calls/{call}/outcome", {"kind":"callback_requested"}).status_code == 422
+        ws.send_json({"event":"control","control":{"type":"mock_turn","text":"Yes"}})
+        frame(ws, lambda m:m.get("data",{}).get("role") == "assistant" and "Thanks" in m["data"]["text"])
+        ws.send_json({"event":"control","control":{"type":"mock_turn","text":"Tell me about your company"}})
+        verified = frame(ws, lambda m:m.get("data",{}).get("type") == "knowledge")
+        assert verified["data"]["citations"][0]["document_id"] == document_id
+        ws.send_json({"event":"control","control":{"type":"mock_turn","text":"Please call back"}})
+        frame(ws, lambda m:m.get("data",{}).get("role") == "assistant" and "recorded" in m["data"]["text"])
+        ws.send_json({"event":"control","control":{"type":"mock_turn","text":"Do not call me again"}})
+        frame(ws, lambda m:m.get("data",{}).get("role") == "assistant" and "further calls" in m["data"]["text"])
+        mark = frame(ws, lambda m:m.get("event") == "checkpoint")
+        while mark["name"] != "turn-4":
+            mark = frame(ws, lambda m:m.get("event") == "checkpoint")
+        ws.send_json(mark | {"event":"playedStream"})
+        for _ in range(10):
+            if ws.receive()["type"] == "websocket.close":
+                break
+        else:
+            raise AssertionError("Telephone media did not close")
+    final = wait_state(call, "completed")
+    assert final["outcome"] == "do_not_contact" and final["handoffs"][0]["state"] == "pending"
+    assert final["actual_inr"] == "0"
+    assert start(contacts[0]).json()["detail"] == "contact_suppressed"
+    assert client.get(base + f"/calls/{call}/transcript").status_code == 404
+    assert write(f"/handoffs/{final['handoffs'][0]['id']}", {"state":"acknowledged"}).status_code == 200
+    assert client.get(base + "/export").status_code == 200
+    with psycopg.connect(native_dsn(runtime)) as tenant:
+        assert tenant.execute("SELECT count(*) FROM telephone_calls").fetchone()[0] == 0
+        tenant.execute("SELECT set_config('app.organization_id', %s, true)", (str(org_a),))
+        before = tenant.execute("SELECT count(*) FROM usage_records WHERE provider='mock_estimate'").fetchone()[0]
+        assert before == 10
+    assert not write(f"/calls/{call}/event", {"key":"terminal-repeat","target":"completed"}).json()["applied"]
+    assert sign_in(client, password, "beta").status_code == 200
+    assert client.get(base + f"/calls/{call}").status_code == 404
+    with pytest.raises(WebSocketDisconnect), client.websocket_connect(f"wss://testserver{base}/media/{call}", headers=headers):
+        pass
+    assert get("/calls")["items"] == []
+    assert client.post(base + f"/plivo/{call}/answer").status_code == 404
+
+
+def test_telephone_deadline_and_disconnect_reclaim_capacity(services):
+    from time import monotonic
+    from app.telephony.config import TelephonySettings
+
+    settings, _, _, org, _, password, cache = services
+    config = TelephonySettings(call_seconds=6, org_active=1, global_active=1, retain_transcripts=True)
+    headers = {"Origin": ORIGIN}
+    base = "/api/v1/telephony"
+    with TestClient(create_app(settings.model_copy(update={"login_attempts": 100}), VoiceSettings(mode="mock"), config),
+                    base_url=ORIGIN, backend_options={"loop_factory": selector_loop_factory}) as api:
+        assert sign_in(api, password).status_code == 200
+        response = api.post("/api/v1/agents", headers=headers, json={"name":"Synthetic deadline agent","language":"en-IN"})
+        assert response.status_code == 201, response.text
+        agent = response.json()["id"]
+        assert api.post(base + "/fixtures?amount=6", headers=headers).status_code == 200
+        contacts = [item for item in api.get(base+"/options").json()["contacts"]
+                    if item["masked_number"][-4:] in {"0104", "0105"}]
+
+        def start(contact):
+            response = api.post(base+"/calls", headers=headers, json={"agent_id":agent, "contact_id":contact["id"],
+                                "key":uuid4().hex, "language":"en-IN"})
+            assert response.status_code == 200, response.text
+            return response.json()["id"]
+
+        def until(identifier, status):
+            deadline = monotonic()+20
+            while monotonic() < deadline:
+                result = api.get(base + f"/calls/{identifier}/status").json()
+                if result["status"] == status:
+                    return api.get(base + f"/calls/{identifier}").json()
+                sleep(.15)
+            raise AssertionError(result)
+
+        first, second = start(contacts[0]), start(contacts[1])
+        until(first, "ringing")
+        assert api.get(base+f"/calls/{second}").json()["status"] == "queued"
+        assert until(first, "failed")["failure"] == "session_timeout"
+        until(second, "ringing")
+        assert api.post(base+f"/calls/{second}/event", headers=headers,
+                        json={"target":"answered", "key":"after-capacity"}).json()["applied"]
+        detail = api.get(base+f"/calls/{second}").json()
+        with api.websocket_connect(f"wss://testserver{base}/media/{second}", headers=headers) as ws:
+            ws.send_json({"event":"start", "start":{"callId":detail["provider_reference"],"streamId":"disconnect-test",
+                "tracks":["inbound"], "mediaFormat":{"encoding":"audio/x-mulaw","sampleRate":8000}}})
+            for _ in range(30):
+                message = ws.receive_json()
+                if message.get("event") == "playAudio":
+                    break
+            else:
+                raise AssertionError("Media never connected")
+        assert until(second, "failed")["failure"] == "media_disconnected"
+        lease = f"{settings.redis_namespace}:phone:active:{org}"
+        released_by = monotonic() + 2
+        while cache.zcard(lease) and monotonic() < released_by:
+            sleep(.05)
+        assert cache.zcard(lease) == 0
+        turns = api.get(base + f"/calls/{second}/transcript")
+        assert turns.status_code == 200 and any(item["speaker"] == "agent" for item in turns.json())

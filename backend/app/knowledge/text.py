@@ -35,6 +35,11 @@ CURRENT_CLAIM = regex.compile(
     r"ready to move|handover date|registration (?:will|starts)|expected completion|launch date)\b"
     r"|అమ్ముడయ్యాయి|నిర్మాణంలో|రిజిస్ట్రేషన్ తేదీ|बिक चुके|निर्माणाधीन|कब्ज़ा मिलेगा", regex.I
 )
+CONTACT_CHANNEL = regex.compile(
+    r"\b(?:e[ -]?mail|phone|telephone|helpline|contact number|contact details|call number|"
+    r"sampark (?:kaise|karna|karein)|daftar (?:ke liye|ka) number)\b"
+    r"|ఫోన్|సంప్రదింపు|ఈమెయిల్|फ़ोन|फोन|ईमेल|संपर्क (?:नंबर|किस)", regex.I
+)
 
 
 def normalize(value: str) -> str:
@@ -71,6 +76,8 @@ def classify(value: str, *, section=False) -> str | None:
              "appointment", "nri", "amenities", "infrastructure", "landmarks", "location", "company", "contact", "faq", "overview")
     if regex.search(r"\b(?:site visit|site tour)\b|సైట్ విజిట్|साइट विजिट", text):
         return "appointment" if tokens & {"available", "availability", "booking", "slot", "slots", "book", "reserve", "appointment", "समय", "बुकींग", "సమయం"} else "faq"
+    if not section and CONTACT_CHANNEL.search(text) and not any(tokens & TOPIC_TERMS[topic] for topic in SENSITIVE):
+        return "contact"
     for topic in order:
         if tokens & TOPIC_TERMS[topic]:
             return topic

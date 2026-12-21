@@ -9,13 +9,14 @@ import { ApiError, errorMessage, languageNames, post, request } from './api'
 import type { Account, Agent, DashboardData, Language, Readiness } from './api'
 import { VoicePlayground } from './voice/VoicePlayground'
 import { KnowledgeBase, RetrievalPlayground } from './knowledge/Knowledge'
+import { CallHistory, TelephonePlayground } from './telephone/Telephone'
 
-const pages = ['dashboard', 'agents', 'voice', 'knowledge', 'retrieval'] as const
+const pages = ['dashboard', 'agents', 'voice', 'knowledge', 'retrieval', 'telephone', 'calls'] as const
 type Page = typeof pages[number]
 const screen = (): Page => pages.find(page => location.hash === '#' + page) ?? 'dashboard'
 const planned = [
   ['Campaigns', Megaphone], ['Contacts and Leads', ContactRound],
-  ['Call History', Phone], ['Site Visits', CalendarDays],
+  ['Site Visits', CalendarDays],
   ['Analytics', ChartNoAxesCombined], ['Usage and Billing', ReceiptIndianRupee], ['Settings', Settings],
 ] as const
 
@@ -211,7 +212,8 @@ function Shell({ page, account, children, signOut, signingOut }: {
         {menu ? <X size={22} /> : <Menu size={22} />}</button></div>
       <nav id="workspace-navigation" aria-label="Workspace" className={menu ? 'navigation expanded' : 'navigation'}>
         {([['dashboard', 'Dashboard', LayoutDashboard], ['agents', 'AI Agents', Bot],
-          ['voice', 'Voice Playground', AudioLines]] as const).map(([id, label, Icon]) =>
+          ['voice', 'Voice Playground', AudioLines], ['telephone', 'Telephony Playground', Phone],
+          ['calls', 'Call History', Activity]] as const).map(([id, label, Icon]) =>
           <a key={id} className="nav-item" href={`#${id}`} aria-current={page === id ? 'page' : undefined}
             onClick={() => setMenu(false)}><Icon size={18} aria-hidden="true" />{label}</a>)}
         {account.role === 'admin' && ([['knowledge', 'Knowledge Base', BookOpen],
@@ -282,6 +284,8 @@ export function App() {
       ? <VoicePlayground onExpired={expire} /> : page === 'knowledge' || page === 'retrieval'
       ? account.role !== 'admin' ? <p role="alert">Administrator access required.</p>
         : page === 'knowledge' ? <KnowledgeBase onExpired={expire} /> : <RetrievalPlayground onExpired={expire} />
+      : page === 'telephone' ? <TelephonePlayground onExpired={expire} isAdmin={account.role === 'admin'} />
+      : page === 'calls' ? <CallHistory onExpired={expire} isAdmin={account.role === 'admin'} />
       : <DashboardView onExpired={expire} />}
   </Shell>
 }

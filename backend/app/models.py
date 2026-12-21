@@ -84,6 +84,7 @@ class Contact(Base, TenantRecord, Updated):
     __tablename__ = "contacts"
     display_name: Mapped[str] = mapped_column(String(120))
     phone_e164: Mapped[str] = mapped_column(String(16))
+    synthetic_phone: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     __table_args__ = (
         tenant_unique(), UniqueConstraint("organization_id", "phone_e164"),
         CheckConstraint("phone_e164 ~ '^[+][1-9][0-9]{7,14}$'", name="phone_e164"),
@@ -97,6 +98,7 @@ class ConsentRecord(Base, TenantRecord):
     decision: Mapped[str] = mapped_column(String(12))
     source: Mapped[str] = mapped_column(String(100))
     captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (
         tenant_fk("contact_id", "contacts"),
         Index("ix_consent_contact_purpose_time", "organization_id", "contact_id", "purpose", "captured_at"),
@@ -138,7 +140,7 @@ class Campaign(Base, TenantRecord, Updated):
 
 class CallJob(Base, TenantRecord, Updated):
     __tablename__ = "call_jobs"
-    campaign_id: Mapped[UUID] = mapped_column(Uuid)
+    campaign_id: Mapped[UUID | None] = mapped_column(Uuid)
     contact_id: Mapped[UUID] = mapped_column(Uuid)
     idempotency_key: Mapped[str] = mapped_column(String(100))
     status: Mapped[str] = mapped_column(String(16), server_default="queued")

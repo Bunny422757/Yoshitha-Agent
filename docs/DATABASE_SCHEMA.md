@@ -25,6 +25,9 @@ PostgreSQL 16 stores the durable data. Alembic revision `0001_foundation` enable
 | `property_facts` | Source-linked, time-bound and independently reviewed commercial facts | Active |
 | `knowledge_reviews` | Append-only knowledge review and modification events | Active |
 | `retrieval_audits` | Result outcome, evidence identifiers and latency | Active |
+| `telephone_calls` | Simulated dispatch, linked call records, agent, deadlines, disposition and cost | Active |
+| `telephone_events` | Idempotent lifecycle timeline and ignored transitions | Active |
+| `telephone_handoffs` | Confirmed customer requests and pending staff review | Active |
 | `usage_records` | Optional tenant-safe call session, unique tenant event key, units, quantity and fixed-precision INR cost | Schema |
 | `audit_logs` | Tenant-safe actor reference, action code and optional subject ID | Accepted sign-ins and agent creation |
 

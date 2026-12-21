@@ -47,6 +47,10 @@ def provision_runtime(settings: Settings) -> None:
         db.execute(sql.SQL("GRANT SELECT, INSERT, DELETE ON knowledge_chunks TO {}").format(role))
         db.execute(sql.SQL("GRANT SELECT, INSERT ON knowledge_reviews TO {}").format(role))
         db.execute(sql.SQL("GRANT INSERT ON retrieval_audits TO {}").format(role))
+        db.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE ON call_jobs, call_sessions, telephone_calls, telephone_handoffs TO {}").format(role))
+        db.execute(sql.SQL("GRANT SELECT, INSERT ON consent_records, suppression_entries, telephone_events, lead_outcomes, transcript_turns, usage_records TO {}").format(role))
+        db.execute(sql.SQL("GRANT INSERT ON contacts TO {}").format(role))
+        db.execute(sql.SQL("GRANT UPDATE (updated_at) ON contacts TO {}").format(role))
 
 
 if __name__ == "__main__":
