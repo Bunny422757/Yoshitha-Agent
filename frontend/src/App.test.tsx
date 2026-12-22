@@ -43,8 +43,9 @@ describe('workspace', () => {
     expect(screen.getByText('Disabled')).toBeTruthy()
     const nav = within(screen.getByRole('navigation', { name: 'Workspace' }))
     expect(nav.getByRole('link', { name: 'Dashboard' }).getAttribute('aria-current')).toBe('page')
-    expect(nav.getByText('Campaigns').tagName).toBe('LI')
+    expect(nav.getByText('Site Visits').tagName).toBe('LI')
     expect(nav.queryByRole('link', { name: 'Campaigns' })).toBeNull()
+    expect(nav.queryByRole('link', { name: 'Site Visits' })).toBeNull()
   })
 
   it('omits administration controls for viewers', async () => {

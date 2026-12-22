@@ -11,8 +11,9 @@ from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.agent_configuration import agent_configuration
 from app.database import set_tenant
-from app.models import (Agent, CallJob, CallSession, ConsentRecord, Contact, LeadOutcome, Organization,
+from app.models import (Agent, CallJob, CallSession, Campaign, ConsentRecord, Contact, LeadOutcome, Organization,
                         SuppressionEntry, UsageRecord, User)
 from app.security import audit
 from app.telephony.lifecycle import HANDOFF, INDIA, PURPOSE, TERMINAL, now, permitted, quote, valid_transition
@@ -31,23 +32,33 @@ async def event(db, call, kind, key, applied=True, occurred_at=None):
                           occurred_at=occurred_at or now(), applied=applied))
 
 
-async def eligible(db, org, contact, category, direction, config, at):
+async def eligible(db, org, contact, category, direction, config, at, *, scheduled_at=None):
     if not contact or not contact.synthetic_phone or not SYNTHETIC.fullmatch(contact.phone_e164):
         return "contact_not_simulated"
-    if await db.scalar(select(SuppressionEntry.id).where(SuppressionEntry.organization_id == org,
-                                                         SuppressionEntry.phone_e164 == contact.phone_e164)):
+    if await is_suppressed(db, org, contact.phone_e164):
         return "contact_suppressed"
     if direction == "inbound":
         return None
-    if not permitted(at, config.permitted_start, config.permitted_end):
+    if not permitted(scheduled_at or at, config.permitted_start, config.permitted_end):
         return "outside_permitted_hours"
+    if not await current_consent(db, org, contact.id, category, at):
+        return "consent_required"
+    return None
+
+
+async def is_suppressed(db, org, number):
+    return bool(await db.scalar(select(SuppressionEntry.id).where(SuppressionEntry.organization_id == org,
+                                                                  SuppressionEntry.phone_e164 == number)))
+
+
+async def current_consent(db, org, contact_id, category, at):
     consent = await db.scalar(select(ConsentRecord).where(ConsentRecord.organization_id == org,
-        ConsentRecord.contact_id == contact.id, ConsentRecord.purpose == PURPOSE[category],
+        ConsentRecord.contact_id == contact_id, ConsentRecord.purpose == PURPOSE[category],
         ConsentRecord.captured_at <= at, ConsentRecord.source != "")
         .order_by(ConsentRecord.captured_at.desc(), (ConsentRecord.decision == "granted"), ConsentRecord.id).limit(1))
     if not consent or consent.decision != "granted" or (consent.expires_at is not None and consent.expires_at <= at):
-        return "consent_required"
-    return None
+        return None
+    return consent
 
 
 async def seed_fixtures(db, org, amount):
@@ -86,7 +97,7 @@ class TelephoneService:
         self.queue = CallQueue(redis, namespace, config)
         self.provider = MockTelephonyProvider()
 
-    async def create(self, db, actor, data):
+    async def create(self, db, actor, data, *, campaign_id=None, scheduled_at=None):
         org = actor.organization_id
         if self.config.disabled:
             raise HTTPException(503, "Simulated calling is disabled")
@@ -102,10 +113,14 @@ class TelephoneService:
             return previous
         contact = await row(db, Contact, org, data.contact_id, lock=True)
         agent = await row(db, Agent, org, data.agent_id)
-        if not contact or not agent:
+        if not contact or not agent or not agent.active:
             raise HTTPException(404, "Agent or synthetic contact not found")
+        profile = agent_configuration(agent)
+        if data.language != "auto" and data.language not in profile.supported_languages:
+            raise HTTPException(422, "The agent does not support the requested language")
         at = now()
-        reason = await eligible(db, org, contact, data.category, data.direction, self.config, at)
+        scheduled_at = max(at, scheduled_at) if scheduled_at else at
+        reason = await eligible(db, org, contact, data.category, data.direction, self.config, at, scheduled_at=scheduled_at)
         if reason:
             raise HTTPException(409, reason)
         if await db.scalar(select(TelephoneCall.id).where(TelephoneCall.organization_id == org,
@@ -117,7 +132,8 @@ class TelephoneService:
             .where(TelephoneCall.organization_id == org, (TelephoneCall.created_at >= midnight) | TelephoneCall.ended_at.is_(None)))
         if admitted + reserve > self.config.daily_budget_inr:
             raise HTTPException(409, "Simulated daily spending limit reached")
-        job = CallJob(organization_id=org, contact_id=contact.id, idempotency_key=data.key, status="queued", scheduled_at=at)
+        job = CallJob(organization_id=org, contact_id=contact.id, idempotency_key=data.key,
+                      status="queued", scheduled_at=scheduled_at, campaign_id=campaign_id)
         db.add(job)
         await db.flush()
         session = CallSession(organization_id=org, job_id=job.id, contact_id=contact.id, provider="mock",
@@ -126,7 +142,8 @@ class TelephoneService:
         await db.flush()
         call = TelephoneCall(organization_id=org, job_id=job.id, session_id=session.id, contact_id=contact.id,
             agent_id=agent.id, actor_id=actor.user_id, status="queued", language=data.language, direction=data.direction,
-            scenario=data.scenario, category=data.category, due_at=at, expires_at=at+timedelta(seconds=self.config.queue_seconds),
+            scenario=data.scenario, category=data.category, due_at=scheduled_at,
+            expires_at=scheduled_at+timedelta(seconds=self.config.queue_seconds),
             reserve_inr=reserve)
         db.add(call)
         await db.flush()
@@ -205,16 +222,29 @@ class TelephoneService:
             if call.due_at > at:
                 await self.publish(call)
                 return
-            if self.config.disabled or at >= call.expires_at:
+            campaign_state = None
+            if call.status == "queued":
+                campaign_state = await db.scalar(select(Campaign.status).join(CallJob,
+                    (CallJob.campaign_id == Campaign.id) & (CallJob.organization_id == Campaign.organization_id))
+                    .where(Campaign.organization_id == org, CallJob.id == call.job_id).with_for_update(read=True, of=Campaign))
+            if campaign_state == "cancelled":
+                await self.apply(db, call, "cancelled", "worker:campaign-stopped")
+            elif campaign_state == "paused" and not self.config.disabled:
+                call.due_at = at + timedelta(seconds=5)
+                call.expires_at = max(call.expires_at, call.due_at + timedelta(seconds=self.config.queue_seconds))
+            elif self.config.disabled or at >= call.expires_at:
                 state = "completed" if call.connected_at else "failed"
                 await self.apply(db, call, state, "worker:deadline", reason="disabled" if self.config.disabled else
                                  "queue_timeout" if call.status == "queued" else "session_timeout")
             elif call.status == "queued":
                 contact = await row(db, Contact, org, call.contact_id, lock=True)
                 actor = await row(db, User, org, call.actor_id)
+                agent = await row(db, Agent, org, call.agent_id)
                 why = await eligible(db, org, contact, call.category, call.direction, self.config, at)
                 if why or not actor or not actor.active or actor.role != "admin":
                     await self.apply(db, call, "failed", "worker:eligibility", reason=why or "administrator_revoked")
+                elif not agent or not agent.active:
+                    await self.apply(db, call, "failed", "worker:agent", reason="agent_inactive")
                 elif not await self.queue.reserve(org, identifier, call.direction):
                     call.due_at = min(call.expires_at, at + timedelta(seconds=1))
                 else:
@@ -304,7 +334,7 @@ class TelephoneService:
                     elif not restored:
                         await asyncio.sleep(.12)
                         continue
-                if len(active) >= 6:
+                if len(active) >= self.config.worker_slots:
                     await asyncio.wait(active, return_when=asyncio.FIRST_COMPLETED)
                     continue
                 item = await self.queue.pop()

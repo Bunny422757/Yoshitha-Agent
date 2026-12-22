@@ -7,8 +7,9 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
+from app.agent_configuration import AgentConfiguration, agent_configuration, providers_catalog
 from app.database import set_tenant
-from app.models import Agent, Appointment, CallSession, Contact, Organization, User
+from app.models import Agent, Appointment, CallSession, Contact, Organization, RealEstateProject, User
 from app.providers import Language
 from app.security import (
     COOKIE, PASSWORD_HASHER, Admin, CurrentUser, DB, audit, check_login_limit, create_session,
@@ -45,6 +46,12 @@ class AgentInput(Input):
 class AgentView(AgentInput):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
+
+
+class AgentUpdate(AgentInput):
+    configuration: AgentConfiguration
+    active: bool
+    project_id: UUID | None = None
 
 
 class Dashboard(BaseModel):
@@ -132,6 +139,43 @@ async def agent_details(agent_id: UUID, principal: CurrentUser, db: DB):
     if agent is None:
         raise HTTPException(404, "Agent not found")
     return agent
+
+
+@router.get("/voice-providers")
+async def voice_providers(request: Request, principal: CurrentUser):
+    return providers_catalog(request.app.state.voice_settings)
+
+
+@router.get("/agents/{agent_id}/configuration", response_model=AgentUpdate)
+async def get_configuration(agent_id: UUID, principal: Admin, db: DB):
+    agent = await agent_details(agent_id, principal, db)
+    return AgentUpdate(name=agent.name, language=agent.language, active=agent.active,
+                       project_id=agent.project_id, configuration=agent_configuration(agent))
+
+
+@router.post("/agents/{agent_id}/configuration", response_model=AgentUpdate, dependencies=ORIGIN)
+async def update_configuration(agent_id: UUID, payload: AgentUpdate, request: Request, principal: Admin, db: DB):
+    agent = await agent_details(agent_id, principal, db)
+    profile = payload.configuration
+    if payload.language not in profile.supported_languages:
+        raise HTTPException(422, "Primary language must be among supported languages")
+    if payload.project_id and not await db.scalar(select(RealEstateProject.id).where(
+        RealEstateProject.organization_id == principal.organization_id, RealEstateProject.id == payload.project_id
+    )):
+        raise HTTPException(404, "Project not found")
+    if profile.voice and profile.voice not in request.app.state.voice_settings.voices:
+        raise HTTPException(422, "Choose a voice from the current workspace catalogue")
+    agent.name, agent.language, agent.active = payload.name, payload.language, payload.active
+    agent.project_id, agent.configuration = payload.project_id, profile.model_dump(mode="json")
+    await audit(db, principal.organization_id, principal.user_id, "agent.configure", agent.id)
+    try:
+        await db.commit()
+    except IntegrityError as error:
+        if getattr(getattr(error.orig, "diag", None), "constraint_name", None) != "uq_agents_org_name_ci":
+            raise
+        await db.rollback()
+        raise HTTPException(409, "An agent with this name already exists") from None
+    return payload
 
 
 @router.post("/agents", response_model=AgentView, status_code=201, dependencies=ORIGIN)

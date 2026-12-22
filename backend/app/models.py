@@ -72,8 +72,11 @@ class Agent(Base, TenantRecord, Updated):
     __tablename__ = "agents"
     name: Mapped[str] = mapped_column(String(100))
     language: Mapped[str] = mapped_column(String(5), server_default="te-IN")
+    configuration: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    project_id: Mapped[UUID | None] = mapped_column(Uuid)
     __table_args__ = (
-        tenant_unique(),
+        tenant_unique(), tenant_fk("project_id", "real_estate_projects"),
         Index("uq_agents_org_name_ci", "organization_id", func.lower(name), unique=True),
         CheckConstraint("length(btrim(name)) BETWEEN 2 AND 100", name="name_length"),
         CheckConstraint("language IN ('te-IN', 'hi-IN', 'en-IN')", name="language"),
@@ -130,6 +133,7 @@ class Campaign(Base, TenantRecord, Updated):
     agent_id: Mapped[UUID] = mapped_column(Uuid)
     name: Mapped[str] = mapped_column(String(120))
     status: Mapped[str] = mapped_column(String(16), server_default="draft")
+    configuration: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     __table_args__ = (
         tenant_unique(), tenant_fk("agent_id", "agents"),
         UniqueConstraint("organization_id", "name"),
@@ -197,6 +201,34 @@ class LeadOutcome(Base, TenantRecord):
         tenant_fk("contact_id", "contacts"), tenant_fk("session_id", "call_sessions"),
         Index("ix_lead_outcomes_org_contact", "organization_id", "contact_id", "created_at"),
         Index("ix_lead_outcomes_org_session", "organization_id", "session_id"),
+    )
+
+
+class LeadIntake(Base, TenantRecord):
+    __tablename__ = "lead_intakes"
+    contact_id: Mapped[UUID] = mapped_column(Uuid)
+    agent_id: Mapped[UUID] = mapped_column(Uuid)
+    project_id: Mapped[UUID | None] = mapped_column(Uuid)
+    job_id: Mapped[UUID | None] = mapped_column(Uuid)
+    language: Mapped[str] = mapped_column(String(5))
+    external_id: Mapped[str] = mapped_column(String(100))
+    idempotency_key: Mapped[str] = mapped_column(String(80))
+    request_digest: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(60))
+    consent_reference: Mapped[str | None] = mapped_column(String(100))
+    budget_inr: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    location: Mapped[str | None] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(28))
+    __table_args__ = (
+        tenant_fk("contact_id", "contacts"), tenant_fk("agent_id", "agents"),
+        tenant_fk("project_id", "real_estate_projects"), tenant_fk("job_id", "call_jobs"),
+        UniqueConstraint("organization_id", "idempotency_key"),
+        UniqueConstraint("organization_id", "source", "external_id"),
+        Index("ix_lead_intakes_org_time", "organization_id", "created_at", "id"),
+        CheckConstraint("language IN ('te-IN','hi-IN','en-IN')", name="language"),
+        CheckConstraint("budget_inr IS NULL OR budget_inr > 0", name="positive_budget"),
+        CheckConstraint("status IN ('stored','queued','contact_suppressed','consent_required','outside_permitted_hours','call_pending','dispatch_unavailable')", name="status"),
+        CheckConstraint("(status = 'queued') = (job_id IS NOT NULL)", name="queue_link"),
     )
 
 

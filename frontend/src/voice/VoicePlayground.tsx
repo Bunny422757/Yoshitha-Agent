@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Mic, MicOff, Square, VolumeX } from 'lucide-react'
 import { ApiError, errorMessage, languageNames, request } from '../api'
-import type { Language } from '../api'
+import type { Agent, Language } from '../api'
 import { CitationLink } from '../knowledge/Knowledge'
 import type { Citation } from '../knowledge/Knowledge'
 import { VoiceAudio } from './audio'
@@ -39,6 +39,8 @@ const states: Record<string, string> = { idle: 'Ready', initializing: 'Connectin
 
 export function VoicePlayground({ onExpired }: { onExpired: () => void }) {
   const [options, setOptions] = useState<Options>()
+  const [agents, setAgents] = useState<Agent[]>([])
+  const [agentId, setAgentId] = useState('')
   const [language, setLanguage] = useState<Language | 'auto'>('te-IN')
   const [voice, setVoice] = useState('')
   const [state, setState] = useState('idle')
@@ -85,6 +87,14 @@ export function VoicePlayground({ onExpired }: { onExpired: () => void }) {
     return () => controller.abort()
   }, [onExpired, optionsVersion])
 
+  useEffect(() => {
+    const controller = new AbortController()
+    void request<Agent[]>('/api/v1/agents', { signal: controller.signal }).then(setAgents, failure => {
+      if (!controller.signal.aborted && failure instanceof ApiError && failure.status === 401) onExpired()
+    })
+    return () => controller.abort()
+  }, [onExpired])
+
   useEffect(() => () => { if (connection.current) release(connection.current) }, [])
   useEffect(() => {
     if (!active) return
@@ -110,7 +120,7 @@ export function VoicePlayground({ onExpired }: { onExpired: () => void }) {
   }
 
   function attach(current: Connection, socket: WebSocket) {
-    socket.onopen = () => send(current, { type: 'start', language, voice, live_consent: liveConsent })
+    socket.onopen = () => send(current, { type: 'start', language, voice, agent_id: agentId || null, live_consent: liveConsent })
     socket.onclose = () => {
       if (connection.current === current) end(current, 'The voice connection closed. Check your sign-in or start a new session.', 'error')
     }
@@ -284,6 +294,12 @@ export function VoicePlayground({ onExpired }: { onExpired: () => void }) {
           <p className="voice-mic"><span className={microphone && !muted ? 'status-dot good' : 'status-dot'} />
             {microphone ? muted ? 'Microphone muted' : 'Microphone active' : 'Microphone inactive'}</p>
           <div className="form-grid voice-form">
+            <label className="operations-wide">Test agent<select value={agentId} disabled={active} onChange={event => {
+              setAgentId(event.target.value)
+              const selected = agents.find(agent => agent.id === event.target.value)
+              if (selected) setLanguage(selected.language)
+            }}><option value="">Workspace voice settings</option>
+              {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}</select></label>
             <label>Language<select aria-label="Language" value={language} disabled={active} onChange={event => setLanguage(event.target.value as Language | 'auto')}>
               <option value="auto">Auto Detect</option>{(options?.languages ?? ['te-IN'] as Language[]).map(code =>
                 <option key={code} value={code}>{languageNames[code]}</option>)}</select></label>

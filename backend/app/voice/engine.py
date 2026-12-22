@@ -6,6 +6,7 @@ from contextlib import aclosing
 from dataclasses import dataclass
 from time import monotonic
 from typing import Literal
+from uuid import UUID
 
 from anyio import CancelScope
 from fastapi import WebSocket
@@ -31,6 +32,7 @@ class Start(BaseModel):
     language: Language | Literal["auto"]
     voice: str = Field(min_length=1, max_length=32)
     live_consent: bool = False
+    agent_id: UUID | None = None
 
 
 class Control(BaseModel):
@@ -78,14 +80,14 @@ class Utterance:
 
 class VoiceSession:
     def __init__(self, ws: WebSocket, config: VoiceSettings, providers: VoiceProviders, start: Start, knowledge=None,
-                 telephone_handler=None, greeting_text=None, input_queue_wait=0.0):
+                 telephone_handler=None, greeting_text=None, input_queue_wait=0.0, agent_profile=None):
         self.knowledge = knowledge
         self.telephone_handler, self.greeting_text = telephone_handler, greeting_text
         self.input_queue_wait = input_queue_wait
         self.knowledge_project = None
         self.ws, self.config, self.providers = ws, config, providers
         self.voice = config.voices[start.voice]
-        self.dialogue = Dialogue(None if start.language == "auto" else start.language, config.languages)
+        self.dialogue = Dialogue(None if start.language == "auto" else start.language, config.languages, agent_profile)
         self.detector = ActivityDetector()
         self.usage = Usage(config)
         self.input_format = AudioFormat("pcm_s16le", config.input_rate)
@@ -497,6 +499,8 @@ class VoiceSession:
                 local = self.dialogue.local_action(query or "")
                 if local != "clarify" or self.config.selected_llm == "mock":
                     action = local
+            if self.config.mode == "mock" and action is None and grounded is None and self.dialogue.profile:
+                action = self.dialogue.local_action(query or "")
             if action is None and grounded is None:
                 start_plan = monotonic()
                 try:

@@ -70,7 +70,8 @@ def scoped_calls(org):
 @router.get("/options")
 async def options(request: Request, db: DB, actor: CurrentUser):
     org = actor.organization_id
-    agents = (await db.scalars(select(Agent).where(Agent.organization_id == org).order_by(Agent.name).limit(100))).all()
+    agents = (await db.scalars(select(Agent).where(Agent.organization_id == org, Agent.active.is_(True))
+                               .order_by(Agent.name).limit(100))).all()
     contacts = (await db.scalars(select(Contact).where(Contact.organization_id == org, Contact.synthetic_phone.is_(True))
                                  .order_by(Contact.display_name).limit(100))).all()
     return {"mode": "mock", "disabled": request.app.state.telephone.config.disabled,

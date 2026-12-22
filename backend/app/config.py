@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     llm_model: str = Field(default="mock-multilingual", min_length=1, max_length=100)
     telephony_provider: Literal["mock"] = "mock"
     live_calling_enabled: bool = False
+    lead_webhook_key: SecretStr | None = None
+    lead_webhook_workspace: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{1,62}$")
 
     @field_validator("database_url", "migration_database_url")
     @classmethod
@@ -55,6 +57,12 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_security(self) -> "Settings":
+        if bool(self.lead_webhook_key) != bool(self.lead_webhook_workspace):
+            raise ValueError("Configure both the lead intake key and workspace")
+        if self.lead_webhook_key:
+            key = self.lead_webhook_key.get_secret_value()
+            if len(key) < 32 or len(key) > 128 or not key.isascii() or not key.isalnum():
+                raise ValueError("Lead intake key must be a strong alphanumeric secret")
         if self.live_calling_enabled:
             raise ValueError("Live calling is unavailable in this release")
         if not self.trusted_hosts or any("*" in host or not host for host in self.trusted_hosts):

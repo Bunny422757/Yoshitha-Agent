@@ -9,6 +9,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.websockets import WebSocketDisconnect
 
+from app.agent_configuration import agent_configuration, apply_voice_policy
 from app.database import set_tenant
 from app.knowledge.retrieval import retrieve
 from app.knowledge.text import normalize
@@ -107,10 +108,13 @@ async def phone_media(ws: WebSocket, identifier: UUID):
                         language=event_data["language"], content=event_data["text"][:1200]))
                 await db.commit()
 
+        profile = agent_configuration(agent)
+
         async def knowledge(query, language, context_id):
             async with asyncio.timeout(1.25), app.sessions() as db:
                 await set_tenant(db, org)
                 result = await retrieve(db, org, actor.user_id, query, language, context_id=context_id,
+                                        project_id=agent.project_id,
                                         encoder=app.knowledge_encoder)
                 await db.commit()
                 return result
@@ -137,6 +141,8 @@ async def phone_media(ws: WebSocket, identifier: UUID):
                 kind, reply, close = "human_assistance_requested", PENDING, False
             else:
                 return None
+            if kind != "do_not_contact" and kind not in profile.actions:
+                return None
             async with app.sessions() as db:
                 await set_tenant(db, org)
                 today = await row(db, TelephoneCall, org, identifier, lock=True)
@@ -147,12 +153,13 @@ async def phone_media(ws: WebSocket, identifier: UUID):
                 await db.commit()
             return reply[language], close
 
-        config = app.phone_voice
+        config = apply_voice_policy(app.phone_voice, profile) if agent.configuration else app.phone_voice
         transport = TelephoneTransport(ws, stream, config.input_rate, config.output_rate, is_simulated=True, observe=gather)
         preferred = agent.language if call.language == "auto" else call.language
         engine = VoiceSession(transport, config, app.phone_voice_providers,
                               Start(type="start", voice=next(iter(config.voices)), language=call.language),
-                              knowledge, telephone_handler=handler, greeting_text=GREET[preferred], input_queue_wait=.25)
+                              knowledge, telephone_handler=handler, greeting_text=GREET[preferred], input_queue_wait=.25,
+                              agent_profile=profile if agent.configuration else None)
         engine.dialogue.language = preferred
 
         async def watch():

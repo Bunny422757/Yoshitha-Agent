@@ -7,11 +7,14 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket
 from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnect
 
+from app.agent_configuration import agent_configuration, apply_voice_policy
 from app.database import set_tenant
 from app.knowledge.retrieval import retrieve
+from app.models import Agent
 from app.security import COOKIE, TOKEN_PATTERN, CurrentUser, DB, current_principal
 from app.voice.engine import START, SessionExit, VoiceSession
 from app.voice.pilot import committed_budget, pilot_workspace, reserve_session
+from app.telephony.service import row
 
 router = APIRouter(prefix="/api/v1/voice")
 
@@ -122,20 +125,43 @@ async def browser_voice(ws: WebSocket):
             start = START.validate_json(payload)
         if start.voice not in config.voices or (start.language != "auto" and start.language not in config.languages):
             raise SessionExit("Choose a supported language and voice.", 1008)
+        profile, agent = None, None
+        if start.agent_id:
+            async with asyncio.timeout(4), state.sessions() as db:
+                await set_tenant(db, principal.organization_id)
+                agent = await row(db, Agent, principal.organization_id, start.agent_id)
+            if not agent or not agent.active:
+                raise SessionExit("This agent is unavailable in your workspace.", 1008)
+            profile = agent_configuration(agent)
+            provider = "sarvam" if config.mode == "live" else "mock"
+            if profile.voice_provider not in {"workspace", provider}:
+                raise SessionExit("Enable the agent's configured voice provider in this workspace.", 1008)
+            if start.language != "auto" and start.language not in profile.supported_languages:
+                raise SessionExit("Choose a language supported by this agent.", 1008)
+            if profile.voice:
+                if profile.voice not in config.voices:
+                    raise SessionExit("The configured agent voice is unavailable.", 1008)
+                start.voice = profile.voice
         if config.mode == "live":
             if not start.live_consent:
                 raise SessionExit("Confirm the use of synthetic or authorized pilot speech before starting.", 1008)
             if not await reserve_session(state.sessions, principal, config, identifier):
                 raise SessionExit("The authorized voice pilot budget has been fully reserved.", 1008)
+        if profile:
+            config = apply_voice_policy(config, profile)
+
         async def knowledge(query, language, context_id):
             async with asyncio.timeout(1.25), state.sessions() as db:
                 await set_tenant(db, principal.organization_id)
                 result = await retrieve(db, principal.organization_id, principal.user_id, query, language,
+                                        project_id=agent.project_id if agent else None,
                                         context_id=context_id, encoder=state.knowledge_encoder)
                 await db.commit()
                 return result
 
-        engine = VoiceSession(ws, config, state.voice_providers, start, knowledge=knowledge)
+        engine = VoiceSession(ws, config, state.voice_providers, start, knowledge=knowledge, agent_profile=profile)
+        if agent and start.language == "auto":
+            engine.dialogue.language = agent.language
 
         async def verify_session():
             while True:

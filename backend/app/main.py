@@ -17,10 +17,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.api import router
+from app.billing import router as billing_router
+from app.campaigns import router as campaign_router
 from app.config import Settings
 from app.database import SCHEMA_REVISION, create_database
 from app.knowledge.embedding import local_encoder
 from app.knowledge.routes import router as knowledge_router
+from app.lead_intake import router as lead_router
 from app.observability import configure_logging
 from app.providers import mock_providers
 from app.security import PASSWORD_HASHER
@@ -146,6 +149,9 @@ def create_app(settings: Settings | None = None, voice_settings: VoiceSettings |
                             status_code=200 if available else 503)
 
     app.include_router(router)
+    app.include_router(lead_router)
+    app.include_router(billing_router)
+    app.include_router(campaign_router)
     app.include_router(voice_router)
     app.include_router(knowledge_router)
     app.include_router(telephone_router)

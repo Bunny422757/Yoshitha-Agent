@@ -1,8 +1,9 @@
 from collections import deque
 from math import sqrt
-from struct import iter_unpack
+from struct import Struct, unpack
 
 FRAME_MS = 20
+PCM_FRAME = {320: Struct("<160h"), 640: Struct("<320h")}
 
 
 class ActivityDetector:
@@ -18,11 +19,15 @@ class ActivityDetector:
         self.pre_roll: deque[bytes] = deque(maxlen=8)
 
     def push(self, frame: bytes, playing: bool) -> tuple[str | None, list[bytes]]:
-        samples = [value for value, in iter_unpack("<h", frame)]
+        decoder = PCM_FRAME.get(len(frame))
+        samples = decoder.unpack(frame) if decoder else unpack(f"<{len(frame) // 2}h", frame)
         mean = sum(samples) / len(samples)
-        rms = sqrt(sum((value - mean) ** 2 for value in samples) / len(samples)) / 32768
-        crossings = sum((a >= mean) != (b >= mean) for a, b in zip(samples, samples[1:])) / len(samples)
-        voiced = rms >= max(0.023 if playing else 0.013, self.noise * 3.5) and 0.007 <= crossings <= 0.32
+        variance = sum(value * value for value in samples) / len(samples) - mean * mean
+        rms = sqrt(max(0, variance)) / 32768
+        voiced = False
+        if rms >= max(0.023 if playing else 0.013, self.noise * 3.5):
+            crossings = sum((a >= mean) != (b >= mean) for a, b in zip(samples, samples[1:])) / len(samples)
+            voiced = 0.007 <= crossings <= 0.32
         self.voiced = voiced
         if not voiced and not self.active:
             self.noise = 0.97 * self.noise + 0.03 * min(rms, 0.035)

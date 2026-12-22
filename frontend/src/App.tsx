@@ -10,14 +10,14 @@ import type { Account, Agent, DashboardData, Language, Readiness } from './api'
 import { VoicePlayground } from './voice/VoicePlayground'
 import { KnowledgeBase, RetrievalPlayground } from './knowledge/Knowledge'
 import { CallHistory, TelephonePlayground } from './telephone/Telephone'
+import { AgentEditor, Billing, Campaigns, Leads } from './operations/Operations'
 
-const pages = ['dashboard', 'agents', 'voice', 'knowledge', 'retrieval', 'telephone', 'calls'] as const
+const pages = ['dashboard', 'agents', 'voice', 'knowledge', 'retrieval', 'telephone', 'calls', 'leads', 'billing', 'campaigns'] as const
 type Page = typeof pages[number]
 const screen = (): Page => pages.find(page => location.hash === '#' + page) ?? 'dashboard'
 const planned = [
-  ['Campaigns', Megaphone], ['Contacts and Leads', ContactRound],
   ['Site Visits', CalendarDays],
-  ['Analytics', ChartNoAxesCombined], ['Usage and Billing', ReceiptIndianRupee], ['Settings', Settings],
+  ['Analytics', ChartNoAxesCombined], ['Settings', Settings],
 ] as const
 
 function Brand() {
@@ -57,12 +57,13 @@ function LoginView({ onLogin }: { onLogin: (account: Account) => void }) {
   </section></main>
 }
 
-function AgentTable({ agents, empty }: { agents: Agent[]; empty: string }) {
+function AgentTable({ agents, empty, configure }: { agents: Agent[]; empty: string; configure?: (id: string) => void }) {
   if (!agents.length) return <p className="empty">{empty}</p>
   return <table className="agent-table"><thead><tr><th scope="col">Agent name</th>
-    <th scope="col">Primary language</th></tr></thead><tbody>{agents.map((agent) =>
+    <th scope="col">Primary language</th>{configure && <th scope="col">Configuration</th>}</tr></thead><tbody>{agents.map((agent) =>
       <tr key={agent.id}><td><span className="agent-name"><Bot size={16} aria-hidden="true" />{agent.name}</span></td>
-        <td>{languageNames[agent.language]}</td></tr>)}</tbody></table>
+        <td>{languageNames[agent.language]}</td>{configure && <td><button className="secondary" onClick={() => configure(agent.id)}
+          aria-label={`Configure ${agent.name}`}>Configure</button></td>}</tr>)}</tbody></table>
 }
 
 function StatusDot({ good }: { good: boolean }) {
@@ -138,6 +139,7 @@ function AgentsView({ account, onExpired }: { account: Account; onExpired: () =>
   const [error, setError] = useState('')
   const [formError, setFormError] = useState('')
   const [showForm, setShowForm] = useState(false)
+  const [editing, setEditing] = useState<string>()
   const [saving, setSaving] = useState(false)
   const [offset, setOffset] = useState(0)
   const [version, setVersion] = useState(0)
@@ -172,7 +174,7 @@ function AgentsView({ account, onExpired }: { account: Account; onExpired: () =>
   }
 
   return <><div className="page-heading"><div><h1>AI Agents</h1>
-    <p>Manage agent names and primary languages.</p></div>
+    <p>Configure agent languages, voice, approved project scope, and staff requests.</p></div>
     {account.role === 'admin' && !showForm && <button className="primary" onClick={() => { setFormError(''); setShowForm(true) }}>
       <Plus size={17} aria-hidden="true" /> New agent</button>}</div>
     {showForm && <section className="panel form-panel" aria-labelledby="new-agent-title">
@@ -184,11 +186,14 @@ function AgentsView({ account, onExpired }: { account: Account; onExpired: () =>
         <div className="flex flex-wrap gap-3"><button className="primary" disabled={saving}>{saving ? 'Saving…' : 'Create agent'}</button>
           <button className="secondary" type="button" disabled={saving} onClick={() => setShowForm(false)}>Cancel</button></div>
       </form></section>}
+    {editing && <AgentEditor key={editing} id={editing} onExpired={onExpired} onClose={() => setEditing(undefined)}
+      onSaved={() => { setEditing(undefined); setVersion(version + 1) }} />}
     <section className="panel" aria-labelledby="configured-agents"><div className="panel-heading">
       <h2 id="configured-agents">Configured agents</h2></div>
       {error ? <div className="empty"><p role="alert" className="error">{error}</p>
         <button className="secondary" onClick={() => setVersion(version + 1)}>Try again</button></div> :
-        <AgentTable agents={agents ?? []} empty={agents ? 'No agents on this page.' : 'Loading agents…'} />}
+        <AgentTable agents={agents ?? []} configure={account.role === 'admin' ? setEditing : undefined}
+          empty={agents ? 'No agents on this page.' : 'Loading agents…'} />}
       {(offset > 0 || agents?.length === 50) && <div className="pagination" aria-label="Agent pages">
         <button className="secondary" disabled={!offset} onClick={() => setOffset(offset - 50)}>
           <ChevronLeft size={16} aria-hidden="true" /> Previous</button>
@@ -217,7 +222,8 @@ function Shell({ page, account, children, signOut, signingOut }: {
           <a key={id} className="nav-item" href={`#${id}`} aria-current={page === id ? 'page' : undefined}
             onClick={() => setMenu(false)}><Icon size={18} aria-hidden="true" />{label}</a>)}
         {account.role === 'admin' && ([['knowledge', 'Knowledge Base', BookOpen],
-          ['retrieval', 'Retrieval Playground', Activity]] as const).map(([id, label, Icon]) =>
+          ['retrieval', 'Retrieval Playground', Activity], ['leads', 'Contacts and Leads', ContactRound],
+          ['campaigns', 'Campaigns', Megaphone], ['billing', 'Usage and Billing', ReceiptIndianRupee]] as const).map(([id, label, Icon]) =>
           <a key={id} className="nav-item" href={'#' + id} aria-current={page === id ? 'page' : undefined}
             onClick={() => setMenu(false)}><Icon size={18} aria-hidden="true" />{label}</a>)}
         <div className="planned-heading">Planned features</div>
@@ -286,6 +292,8 @@ export function App() {
         : page === 'knowledge' ? <KnowledgeBase onExpired={expire} /> : <RetrievalPlayground onExpired={expire} />
       : page === 'telephone' ? <TelephonePlayground onExpired={expire} isAdmin={account.role === 'admin'} />
       : page === 'calls' ? <CallHistory onExpired={expire} isAdmin={account.role === 'admin'} />
+      : page === 'leads' || page === 'billing' || page === 'campaigns' ? account.role !== 'admin' ? <p role="alert">Administrator access required.</p>
+        : page === 'leads' ? <Leads onExpired={expire} /> : page === 'campaigns' ? <Campaigns onExpired={expire} /> : <Billing onExpired={expire} />
       : <DashboardView onExpired={expire} />}
   </Shell>
 }

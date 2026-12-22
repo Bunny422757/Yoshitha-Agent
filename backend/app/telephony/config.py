@@ -23,6 +23,7 @@ class TelephonySettings(BaseSettings):
     org_attempts_hour: int = Field(default=300, ge=1, le=3000)
     provider_attempts_hour: int = Field(default=600, ge=1, le=10000)
     provider_attempts_second: int = Field(default=10, ge=1, le=100)
+    worker_slots: int = Field(default=6, ge=1, le=30)
     permitted_start: int = Field(default=0, ge=0, le=23)
     permitted_end: int = Field(default=24, ge=1, le=24)
     daily_budget_inr: Decimal = Field(default=Decimal("500"), ge=0, le=100000)

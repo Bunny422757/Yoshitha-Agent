@@ -128,7 +128,7 @@ async def check_login_limit(request: Request, organization: str, email: str) -> 
         raise HTTPException(429, "Too many sign-in attempts", {"Retry-After": str(settings.login_window_seconds)})
 
 
-async def audit(db: AsyncSession, organization_id: UUID, user_id: UUID, action: str,
+async def audit(db: AsyncSession, organization_id: UUID, user_id: UUID | None, action: str,
                 subject_id: UUID | None = None) -> None:
     await db.execute(insert(AuditLog).inline().values(
         organization_id=organization_id, actor_id=user_id, action=action, subject_id=subject_id,

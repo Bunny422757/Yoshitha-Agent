@@ -1,0 +1,14 @@
+.operations-form { max-width: 56rem; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-block: .85rem; }
+.operations-wide { grid-column: 1 / -1; }
+.operations-form textarea { padding: .6rem; border: 1px solid #d8d3e2; border-radius: 7px; }
+.operation-choices { display: grid; gap: .35rem; border: 1px solid var(--line); border-radius: 7px; padding: .6rem .85rem; }
+.operation-choices legend { font-size: .85rem; font-weight: 650; }
+.operations-form .operation-check, .operation-choices label { display: flex; align-items: center; gap: .45rem; }
+.operations-form input[type="checkbox"] { min-height: auto; accent-color: var(--accent); }
+.operation-list { list-style: none; margin: 0; padding: 0; }
+.operation-list li { display: flex; gap: .75rem 1.5rem; justify-content: space-between; flex-wrap: wrap; border-top: 1px solid var(--line); padding: .85rem 1rem; }
+.operation-list li div { display: grid; gap: .3rem; }
+.operation-list li span { font-size: .82rem; color: var(--muted); }
+@media (max-width: 620px) {
+  .operations-form { grid-template-columns: 1fr; }
+}

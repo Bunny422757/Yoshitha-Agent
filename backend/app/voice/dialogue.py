@@ -106,9 +106,10 @@ def redact(text: str) -> str:
 
 
 class Dialogue:
-    def __init__(self, selection: Language | None, supported: tuple[Language, ...]):
+    def __init__(self, selection: Language | None, supported: tuple[Language, ...], profile=None):
         self.language = selection or "te-IN"
         self.supported = supported
+        self.profile = profile
         self.explicit = selection is not None
         self.candidate: Language | None = None
         self.streak = 0
@@ -153,6 +154,14 @@ class Dialogue:
         return None
 
     def local_action(self, utterance: str) -> str:
+        if self.profile and self.profile.collection:
+            observed = {"budget": "budget mentioned" in self.summary, "location": "area mentioned" in self.summary,
+                        "property": "property mentioned" in self.summary}
+            if re.search(r"plot|residential|commercial|ప్లాట్|प्लॉट", utterance, re.I):
+                self.summary.add("property mentioned")
+                observed["property"] = True
+            if observed["budget"] or observed["location"] or observed["property"]:
+                return next((field for field in self.profile.collection if not observed[field]), "clarify")
         if LOCATION.search(utterance) and "budget mentioned" not in self.summary:
             return "budget"
         if BUDGET.search(utterance) and "area mentioned" not in self.summary:
@@ -179,6 +188,7 @@ class Dialogue:
             return FOLLOW_UPS[action.removesuffix("/alternate")][index]
         standard = WORDS[action][index]
         latest = next((message.text for message in reversed(self.history) if message.role == "assistant"), None)
-        if latest == standard and action in FOLLOW_UPS:
+        if action in FOLLOW_UPS and (latest == standard or
+                                    (self.profile and self.profile.tone == "warm" and latest != FOLLOW_UPS[action][index])):
             return FOLLOW_UPS[action][index]
         return standard

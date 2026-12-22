@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from app.config import Settings
 
-SCHEMA_REVISION = "0003_telephony"
+SCHEMA_REVISION = "0004_operations"
 
 
 def selector_loop_factory() -> asyncio.AbstractEventLoop:

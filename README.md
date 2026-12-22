@@ -12,6 +12,8 @@ Phase 4 adds **Telephony Playground** and **Call History** for authenticated sim
 
 Phase 4.1 adds an authorization-gated Sarvam browser voice pilot, including streaming contracts, approved-knowledge routing, interruption cancellation, and per-stage timing and usage. The local stack defaults to mock mode. [Sarvam pilot setup and evaluation](docs/LIVE_VOICE_PILOT.md) · [Phase 4.1 report](docs/PHASE_4_1_REPORT.md)
 
+The operations workflow connects agent configuration, consent-aware lead receipts, simulated campaigns and commercial projections. [Competitive assessment, setup and production release gates](docs/COMPETITIVE_IMPLEMENTATION.md)
+
 ## Start on Windows with Docker Desktop
 
 Use Docker Desktop with Linux containers and the Docker Compose plugin, then run these commands in PowerShell from the repository root.

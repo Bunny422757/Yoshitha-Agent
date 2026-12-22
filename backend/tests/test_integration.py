@@ -677,3 +677,75 @@ def test_telephone_deadline_and_disconnect_reclaim_capacity(services):
         assert cache.zcard(lease) == 0
         turns = api.get(base + f"/calls/{second}/transcript")
         assert turns.status_code == 200 and any(item["speaker"] == "agent" for item in turns.json())
+
+
+def test_operations_agent_lead_idempotency_consent_and_billing(services):
+    from datetime import timedelta
+    from pydantic import SecretStr
+
+    from app.telephony.lifecycle import now
+
+    settings, _, _, _, _, password, _ = services
+    key = secrets.token_hex(24)
+    settings = settings.model_copy(update={"redis_namespace": f"{settings.redis_namespace}:ops",
+        "lead_webhook_key": SecretStr(key), "lead_webhook_workspace": "alpha"})
+    app = create_app(settings, VoiceSettings(mode="mock"))
+    with TestClient(app, base_url=ORIGIN, backend_options={"loop_factory": selector_loop_factory}) as api:
+        headers = {"Origin": ORIGIN}
+        assert sign_in(api, password).status_code == 200
+        agent = api.post("/api/v1/agents", headers=headers, json={"name": "Operations test agent"}).json()["id"]
+        agent_path = f"/api/v1/agents/{agent}/configuration"
+        configuration = api.get(agent_path).json()
+        configuration["language"] = "hi-IN"
+        configuration["configuration"].update(supported_languages=["hi-IN", "en-IN"], voice_provider="mock",
+                                              collection=["budget", "location"], duration_seconds=30)
+        assert api.post(agent_path, headers=headers, json=configuration).status_code == 200
+        assert api.post(agent_path, json=configuration).status_code == 403
+        assert api.get(agent_path).json()["configuration"]["collection"] == ["budget", "location"]
+        with api.websocket_connect(VOICE_URL, headers=headers) as voice:
+            voice.send_json(VOICE_START | {"agent_id": agent})
+            assert voice_message(voice, "ready")["language"] == "hi-IN"
+            voice.send_json({"type": "end"})
+            voice_message(voice, "closed")
+        assert api.post("/api/v1/telephony/fixtures?amount=20", headers=headers).status_code == 200
+        lead = {"name": "Synthetic lead", "phone_e164": "+12025550118", "external_id": "ops-test-01",
+                "idempotency_key": uuid4().hex, "source": "playground", "agent_id": agent, "language": "hi-IN",
+                "budget_inr": "3000000", "location": "Synthetic area", "queue_simulation": True,
+                "consent_evidence": "synthetic_playground"}
+        result = api.post("/api/v1/leads/preview", json=lead, headers=headers)
+        assert result.status_code == 202, result.text
+        queued = result.json()
+        assert queued["status"] == "queued" and queued["call_id"]
+        assert "+12025550102" not in result.text
+        assert api.post("/api/v1/leads/preview", json=lead, headers=headers).json()["id"] == queued["id"]
+        assert api.post("/api/v1/leads/preview", json=lead | {"budget_inr": "8"}, headers=headers).status_code == 409
+        pending = lead | {"phone_e164": "+12025550196", "external_id": "ops-test-02", "idempotency_key": uuid4().hex}
+        assert api.post("/api/v1/leads/preview", json=pending, headers=headers).json()["status"] == "consent_required"
+        external = pending | {"source": "website", "queue_simulation": False, "external_id": "website-ops-1",
+                              "idempotency_key": uuid4().hex}
+        assert api.post("/api/v1/leads/intake", json=external).status_code == 401
+        received = api.post("/api/v1/leads/intake", json=external, headers={"Authorization": f"Bearer {key}"})
+        assert received.status_code == 202 and received.json()["status"] == "consent_required"
+        assert set(received.json()) == {"id", "status", "source", "external_id"}
+        assert api.get("/api/v1/billing/summary").json()["actual_inr"] == "0.00"
+        assert api.post("/api/v1/billing/project", headers=headers, json={"answer_rate": "0.6"}).status_code == 200
+        contacts = [contact["id"] for contact in api.get("/api/v1/telephony/options").json()["contacts"]
+                    if contact["masked_number"].endswith("0119")]
+        campaign = {"name": "Synthetic schedule", "agent_id": agent, "contacts": contacts * 2,
+                    "language": "hi-IN", "start_at": (now() + timedelta(minutes=5)).isoformat()}
+        created = api.post("/api/v1/campaigns", headers=headers, json=campaign)
+        assert created.status_code == 201 and created.json()["planned"] == 1
+        campaign_path = f"/api/v1/campaigns/{created.json()['id']}/command"
+        for action, state in (("start", "scheduled"), ("pause", "paused"), ("resume", "scheduled"), ("stop", "cancelled")):
+            changed = api.post(campaign_path, headers=headers, json={"action": action})
+            assert changed.status_code == 200 and changed.json()["status"] == state, changed.text
+        batch = next(item for item in api.get("/api/v1/campaigns").json() if item["id"] == created.json()["id"])
+        assert batch["finished"] == batch["queued_total"] == 1
+        assert sign_in(api, password, organization="beta").status_code == 200
+        assert api.post(campaign_path, headers=headers, json={"action": "start"}).status_code == 404
+        assert api.get(agent_path).status_code == 404
+        assert api.get("/api/v1/leads").json() == []
+        assert api.post("/api/v1/leads/preview", json=lead, headers=headers).status_code == 404
+        assert sign_in(api, password, email="operator@example.com").status_code == 200
+        assert api.get("/api/v1/leads").status_code == 403
+        assert api.get(agent_path).status_code == 403
