@@ -10,6 +10,8 @@ Phase 4 adds **Telephony Playground** and **Call History** for authenticated sim
 
 [Phase 4 report](docs/PHASE_4_REPORT.md) · [Simulated load and retrieval evaluation](docs/TELEPHONY_EVALUATION.md)
 
+Phase 4.1 adds an authorization-gated Sarvam browser voice pilot, including streaming contracts, approved-knowledge routing, interruption cancellation, and per-stage timing and usage. The local stack defaults to mock mode. [Sarvam pilot setup and evaluation](docs/LIVE_VOICE_PILOT.md) · [Phase 4.1 report](docs/PHASE_4_1_REPORT.md)
+
 ## Start on Windows with Docker Desktop
 
 Use Docker Desktop with Linux containers and the Docker Compose plugin, then run these commands in PowerShell from the repository root.
@@ -165,4 +167,4 @@ After sign-in as an administrator or operator, open **Voice Playground** and sel
 
 See [Voice engine setup, privacy, and evaluation](docs/VOICE_ENGINE.md) for live-mode opt-in, rates, provider credentials and test methodology.
 
-The LLM defaults to mock. Coforge is paused behind `COFORGE_ENABLED=false`, with the [Coforge AI Studio adapter and setup guide](docs/COFORGE_LLM.md) retained for future use. Live speech can use the mock LLM. Select `LLM_PROVIDER=sarvam` explicitly to use Sarvam for conversation planning.
+The browser defaults to mock speech. In the authorized Sarvam pilot, `LLM_PROVIDER=mock` selects local grounded dialogue. An explicit `LLM_PROVIDER=sarvam` enables the optional bounded planner. Coforge stays disabled. See the [pilot setup guide](docs/LIVE_VOICE_PILOT.md) for keys, budget authorization, and verification.

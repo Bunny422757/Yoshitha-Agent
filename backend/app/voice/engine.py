@@ -19,8 +19,9 @@ from app.providers import AudioFormat, Language, Message, ProviderUsage, Transcr
 from app.voice.adapters import MAX_OUTPUT_TOKENS, VoiceProviders
 from app.voice.audio import ActivityDetector, FRAME_MS
 from app.voice.config import VoiceSettings
-from app.voice.dialogue import Dialogue, PLAN_ACTIONS, redact
+from app.voice.dialogue import Dialogue, FOLLOW_UPS, PLAN_ACTIONS, redact
 from app.voice.errors import ProviderFailure
+from app.voice.normalization import for_synthesis
 from app.voice.usage import BudgetReached, Usage
 
 
@@ -29,11 +30,12 @@ class Start(BaseModel):
     type: Literal["start"]
     language: Language | Literal["auto"]
     voice: str = Field(min_length=1, max_length=32)
+    live_consent: bool = False
 
 
 class Control(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    type: Literal["ping", "end", "mute", "unmute", "played", "mock_turn"]
+    type: Literal["ping", "end", "mute", "unmute", "played", "mock_turn", "stop_playback"]
     generation: int | None = Field(default=None, ge=0, le=128)
     text: str | None = Field(default=None, min_length=1, max_length=600)
     language: Language | None = None
@@ -48,6 +50,17 @@ COFORGE_NOTICES = {
     "coforge_schema": "The Coforge response did not match the configured JSON fields. Ask an administrator to check the response mapping.",
     "coforge_streaming": "The Coforge endpoint returned an event stream. Ask an administrator for the JSON response endpoint.",
 }
+SARVAM_NOTICES = {
+    "sarvam_auth": "Sarvam rejected a provider key. Ask the workspace administrator to check access.",
+    "sarvam_quota": "The Sarvam credit balance is exhausted. The session was closed.",
+    "sarvam_rate": "Sarvam is temporarily rate limited. The voice pilot will pause before accepting another session.",
+    "sarvam_rejected": "Sarvam rejected the speech connection. Check its key, account credits and limits.",
+    "sarvam_settings": "Sarvam rejected the model or speech configuration. Ask the administrator to check it.",
+    "sarvam_protocol": "Sarvam returned an unexpected stream. Try the turn again or check the provider configuration.",
+    "sarvam_unavailable": "Sarvam did not complete the stream. Try speaking again.",
+}
+PROVIDER_PAUSES = {"sarvam_auth": 300, "sarvam_quota": 300, "sarvam_rate": 60,
+                   "sarvam_settings": 300, "sarvam_rejected": 60}
 
 
 class SessionExit(Exception):
@@ -84,9 +97,16 @@ class VoiceSession:
         self.utterance: Utterance | None = None
         self.stt_tasks: set[asyncio.Task] = set()
         self.reply_task: asyncio.Task | None = None
+        self.retired_replies: set[asyncio.Task] = set()
         self.playing = self.muted = self.closing_after_playback = False
         self.pending_assistant: Message | None = None
         self.ended_speech: float | None = None
+        self.voiced_since: float | None = None
+        self.last_voiced: float | None = None
+        self.vad_start_ms: int | None = None
+        self.vad_end_ms: int | None = None
+        self.llm_first_ms: int | None = None
+        self.provider_pause = 0
         self.started = self.active_at = self.socket_at = self.frame_clock = monotonic()
         self.finished = asyncio.get_running_loop().create_future()
 
@@ -106,10 +126,21 @@ class VoiceSession:
         if not self.finished.done():
             self.finished.set_result(SessionExit(reason, code))
 
+    def usage_snapshot(self):
+        return self.usage.snapshot(monotonic() - self.started)
+
+    async def provider_failure(self, generation, error, fallback):
+        reason = error.reason if isinstance(error, ProviderFailure) else "timeout"
+        if self.config.mode == "live" and reason in PROVIDER_PAUSES:
+            self.provider_pause = PROVIDER_PAUSES[reason]
+            self.finish(SARVAM_NOTICES[reason], 1008)
+        elif generation == self.epoch:
+            await self.recover(generation, SARVAM_NOTICES.get(reason, COFORGE_NOTICES.get(reason, fallback)))
+
     async def run(self):
         await self.event("ready", mode=self.config.mode, language=self.dialogue.language,
                          input_rate=self.config.input_rate, output_rate=self.config.output_rate,
-                         usage=self.usage.snapshot())
+                         usage=self.usage_snapshot())
         self.reply_task = asyncio.create_task(self.respond(self.epoch, "greet", True, direct_text=self.greeting_text))
         tasks = [asyncio.create_task(function()) for function in (self.receive, self.process_audio, self.watch)]
         try:
@@ -119,7 +150,7 @@ class VoiceSession:
             for task in completed:
                 task.result()
         finally:
-            background = tasks + list(self.stt_tasks)
+            background = tasks + list(self.stt_tasks) + list(self.retired_replies)
             if self.reply_task:
                 background.append(self.reply_task)
             for task in background:
@@ -184,15 +215,24 @@ class VoiceSession:
         self.ended_speech = None
         self.playing = self.closing_after_playback = False
         self.pending_assistant = None
-        if self.reply_task:
-            self.reply_task.cancel()
+        previous = self.cancel_reply()
+        if self.config.mode == "live":
+            for task in self.stt_tasks:
+                task.cancel()
         if interrupted:
             await self.event("interrupt", self.epoch)
             await self.transition("interrupted", self.epoch)
-        if self.reply_task:
-            await asyncio.gather(self.reply_task, return_exceptions=True)
-            self.reply_task = None
+        if previous and self.config.mode == "mock":
+            await asyncio.gather(previous, return_exceptions=True)
         await self.transition("listening", self.epoch)
+
+    def cancel_reply(self):
+        previous, self.reply_task = self.reply_task, None
+        if previous and not previous.done():
+            previous.cancel()
+            self.retired_replies.add(previous)
+            previous.add_done_callback(self.retired_replies.discard)
+        return previous
 
     async def process_audio(self):
         while True:
@@ -203,11 +243,19 @@ class VoiceSession:
             if self.muted:
                 continue
             signal, frames = self.detector.push(item, self.playing)
+            observed = monotonic()
+            if self.detector.voiced:
+                if self.voiced_since is None:
+                    self.voiced_since = observed
+                self.last_voiced = observed
+            elif not self.detector.active:
+                self.voiced_since = None
             if signal == "start":
                 await self.next_turn()
+                self.vad_start_ms = round((observed - self.voiced_since) * 1000)
                 if len(self.stt_tasks) >= 3:
                     raise SessionExit("Speech recognition backed up. Start a new session.", 1013)
-                queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=64)
+                queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=128 if self.config.mode == "live" else 64)
                 task = asyncio.create_task(self.recognize(self.epoch, queue))
                 self.stt_tasks.add(task)
                 task.add_done_callback(self.stt_done)
@@ -216,22 +264,32 @@ class VoiceSession:
             if self.utterance:
                 self.active_at = monotonic()
                 for frame in frames:
-                    self.queue_audio(frame)
-                if signal == "end":
+                    if not await self.queue_audio(frame):
+                        break
+                if self.utterance and signal == "end":
                     await self.end_utterance()
 
-    def queue_audio(self, frame):
+    async def queue_audio(self, frame):
         if self.utterance.frames.full():
-            raise SessionExit("Speech recognition could not keep up. Start a new session.", 1013)
+            if self.config.mode == "mock":
+                raise SessionExit("Speech recognition could not keep up. Start a new session.", 1013)
+            self.utterance.task.cancel()
+            self.utterance, self.detector = None, ActivityDetector()
+            self.voiced_since = self.last_voiced = None
+            await self.recover(self.epoch, "Speech recognition backed up. Please repeat your sentence.")
+            return False
         self.utterance.frames.put_nowait(frame)
+        return True
 
     async def end_utterance(self):
         if self.utterance:
             generation = self.utterance.generation
-            self.queue_audio(None)
+            if not await self.queue_audio(None):
+                return
             self.utterance = None
             self.ended_speech = monotonic()
-            await self.event("speech_end", generation)
+            self.vad_end_ms = round((self.ended_speech - self.last_voiced) * 1000) if self.last_voiced is not None else None
+            await self.event("speech_end", generation, vad_end_ms=self.vad_end_ms)
             await self.transition("processing", generation)
 
     def stt_done(self, task):
@@ -244,7 +302,18 @@ class VoiceSession:
             self.muted = item.type == "mute"
             if self.muted:
                 self.detector = ActivityDetector()
+                self.voiced_since = self.last_voiced = None
                 await self.end_utterance()
+        elif item.type == "stop_playback" and item.generation == self.epoch and self.playing:
+            self.cancel_reply()
+            self.epoch += 1
+            self.playing = False
+            self.pending_assistant = None
+            await self.event("clear", self.epoch)
+            if self.closing_after_playback:
+                self.finish("Conversation complete.")
+            else:
+                await self.transition("waiting", self.epoch)
         elif item.type == "played" and item.generation == self.epoch and self.playing:
             self.playing = False
             if self.pending_assistant:
@@ -261,19 +330,32 @@ class VoiceSession:
                 raise SessionExit("Unsupported test language.", 1008)
             await self.next_turn()
             self.ended_speech = monotonic()
+            self.vad_start_ms = self.vad_end_ms = None
             await self.event("speech_end", self.epoch, scripted=True)
             await self.accept_transcript(self.epoch, Transcript(
                 item.text, item.language or self.dialogue.language, True, 0.98))
 
     async def recognize(self, generation: int, queue: asyncio.Queue):
+        live = self.config.mode == "live"
+        sent_ms, covered_ms = 0, 1000 if live else 0
+
         async def frames() -> AsyncIterator[bytes]:
+            nonlocal sent_ms, covered_ms
             while (frame := await queue.get()) is not None:
-                self.usage.reserve("stt", milliseconds=FRAME_MS)
+                if live:
+                    sent_ms += FRAME_MS
+                    rounded_ms = (sent_ms + 999) // 1000 * 1000
+                    self.usage.reserve("stt", milliseconds=FRAME_MS, charge_ms=max(0, rounded_ms - covered_ms))
+                    covered_ms = rounded_ms
+                else:
+                    self.usage.reserve("stt", milliseconds=FRAME_MS)
                 yield frame
 
-        self.usage.requests["stt"] += 1
         final = False
         try:
+            if live:
+                self.usage.reserve("stt", charge_ms=1000)
+            self.usage.requests["stt"] += 1
             async with asyncio.timeout(16 + self.config.provider_timeout_seconds):
                 async with aclosing(self.providers.stt.recognize(frames(), self.input_format,
                                                                   self.dialogue.language)) as events:
@@ -284,18 +366,25 @@ class VoiceSession:
                         elif generation == self.epoch and item.final and not final:
                             final = True
                             await self.accept_transcript(generation, item)
-                        elif generation == self.epoch and not item.final:
+                        elif generation == self.epoch and not item.final and not final:
                             await self.event("partial", generation, text=redact(item.text))
             if not final and generation == self.epoch:
                 self.reply_task = asyncio.create_task(self.respond(generation, "clarify"))
         except BudgetReached:
             self.finish("The configured voice spending limit was reached.", 1008)
-        except (ProviderFailure, TimeoutError):
+        except asyncio.CancelledError:
+            self.usage.cancelled["stt"] += 1
+            raise
+        except (ProviderFailure, TimeoutError) as error:
             self.usage.failed += 1
             if generation == self.epoch:
                 if self.utterance and self.utterance.generation == generation:
                     self.detector, self.utterance = ActivityDetector(), None
-                await self.recover(generation, "Speech recognition timed out or disconnected. Try that sentence again.")
+                if final and getattr(error, "reason", None) not in PROVIDER_PAUSES:
+                    # A missing usage trailer cannot invalidate an already accepted transcript.
+                    await self.event("notice", generation, message="Sarvam did not report final STT usage for this turn.")
+                else:
+                    await self.provider_failure(generation, error, "Speech recognition disconnected. Try that sentence again.")
 
     async def accept_transcript(self, generation: int, transcript: Transcript):
         action = self.dialogue.ingest(transcript)
@@ -317,11 +406,15 @@ class VoiceSession:
         await self.transition("recovering", generation)
         await self.event("notice", generation, message=message)
         await self.transition("waiting", generation)
-        await self.event("usage", usage=self.usage.snapshot())
+        await self.event("usage", usage=self.usage_snapshot())
 
     async def stream_with_retry(self, service, factory, reserve):
         # Coforge applies its own deadline so an ambiguous POST timeout cannot trigger a duplicate inference.
-        timeout = None if service == "llm" and self.config.selected_llm == "coforge" else self.config.provider_timeout_seconds
+        timeout = self.config.provider_timeout_seconds
+        if service == "llm" and self.config.selected_llm == "coforge":
+            timeout = None
+        elif service == "tts" and self.config.mode == "live":
+            timeout = 32 + timeout
         for attempt in range(self.config.retries + 1):
             reserve()
             self.usage.requests[service] += 1
@@ -332,18 +425,23 @@ class VoiceSession:
                         emitted = True
                         yield item
                 return
+            except (asyncio.CancelledError, GeneratorExit):
+                self.usage.cancelled[service] += 1
+                raise
             except (ProviderFailure, TimeoutError) as error:
                 self.usage.failed += 1
-                if emitted or attempt == self.config.retries or (
+                if (emitted or attempt == self.config.retries or
+                    (self.config.mode == "live" and isinstance(error, TimeoutError)) or (
                     isinstance(error, ProviderFailure) and not error.retryable
-                ):
+                )):
                     raise
                 self.usage.retried += 1
                 retry_after = error.retry_after if isinstance(error, ProviderFailure) else None
                 await asyncio.sleep(max(.15 * (2 ** attempt), retry_after or 0))
 
     async def plan(self, language):
-        messages = self.dialogue.messages()
+        variants = self.config.mode == "live" and self.config.selected_llm == "sarvam"
+        messages = self.dialogue.messages(variants=variants)
         token_bound = sum(len(item.text.encode()) + 24 for item in messages) + 128
         output_bound = MAX_OUTPUT_TOKENS
         if self.config.selected_llm == "coforge":
@@ -351,6 +449,8 @@ class VoiceSession:
             token_bound = len(json.dumps([item.text for item in messages], ensure_ascii=False).encode()) + 32 * len(messages) + 128
             output_bound = self.config.coforge_max_tokens
         action = ""
+        started = monotonic()
+        self.llm_first_ms = None
         async with aclosing(self.stream_with_retry(
             "llm", lambda: self.providers.llm.generate(messages, language),
             lambda: self.usage.reserve("llm", input_bound=token_bound, output_bound=output_bound),
@@ -361,8 +461,12 @@ class VoiceSession:
                     self.usage.output_tokens += item.output_tokens
                     self.usage.llm_reports += 1
                 elif len(action) <= 80:
+                    if self.llm_first_ms is None and item.strip():
+                        self.llm_first_ms = round((monotonic() - started) * 1000)
                     action += item
         choice = action.strip().lower()
+        if variants and choice.endswith("/alternate") and choice.removesuffix("/alternate") in FOLLOW_UPS:
+            return choice
         return choice if choice in PLAN_ACTIONS else "verify"
 
     async def respond(self, generation: int, action: str | None, greeting: bool = False, query: str | None = None,
@@ -371,20 +475,28 @@ class VoiceSession:
             language = self.dialogue.language
             stt_ms = round((monotonic() - self.ended_speech) * 1000) if self.ended_speech is not None else None
             plan_ms = None
+            rag_ms = None
+            self.llm_first_ms = None
             grounded = direct_text
-            if self.knowledge and query and action not in {"stop", "switch", "callback"}:
+            if self.knowledge and query and action not in {"stop", "opt_out", "switch", "callback", "thanks", "offer_help"}:
+                rag_started = monotonic()
                 try:
                     result = await self.knowledge(query, language, self.knowledge_project)
                 except (TimeoutError, SQLAlchemyError, ValueError):
                     result = {"outcome": "abstain", "answer": ABSTAIN[language], "citations": [], "context_project_id": None}
                 if generation != self.epoch:
                     return
+                rag_ms = round((monotonic() - rag_started) * 1000)
                 if result["outcome"] != "no_match":
                     grounded = result["answer"]
                     if result["context_project_id"]:
                         self.knowledge_project = result["context_project_id"]
                     await self.event("knowledge", generation, outcome=result["outcome"],
                                      citations=jsonable_encoder(result["citations"]))
+            if self.config.mode == "live" and action is None and grounded is None and self.config.selected_llm != "coforge":
+                local = self.dialogue.local_action(query or "")
+                if local != "clarify" or self.config.selected_llm == "mock":
+                    action = local
             if action is None and grounded is None:
                 start_plan = monotonic()
                 try:
@@ -398,14 +510,18 @@ class VoiceSession:
             text = grounded if grounded is not None else self.dialogue.render(action)
             if action in {"verify", "callback"}:
                 await self.transition("escalation", generation)
-            self.closing_after_playback = action == "stop"
+            self.closing_after_playback = action in {"stop", "opt_out"}
             await self.event("transcript", generation, role="assistant", text=text, language=language,
                              greeting=greeting)
             started = False
             sent = 0
             synthesis_started = monotonic()
+            first_audio = None
             # Keep short naturally punctuated replies together. Split longer reviewed responses at sentence boundaries.
-            phrases = [text] if greeting or len(text) < 130 else re.split(r"(?<=[.!?।])\s+", text)
+            live = self.config.mode == "live"
+            phrases = [for_synthesis(text, language)] if live else (
+                [text] if greeting or len(text) < 130 else re.split(r"(?<=[.!?।])\s+", text)
+            )
             for phrase in phrases:
                 async with aclosing(self.stream_with_retry(
                     "tts", lambda: self.providers.tts.synthesize(phrase, language, self.output_format,
@@ -415,11 +531,20 @@ class VoiceSession:
                     async for audio in stream:
                         if not started:
                             started = self.playing = True
+                            first_audio = monotonic()
                             await self.transition("speaking", generation)
                             await self.event("timings", generation, stt_ms=stt_ms, llm_ms=plan_ms,
-                                             tts_ms=round((monotonic() - synthesis_started) * 1000))
+                                             llm_first_ms=self.llm_first_ms, rag_ms=rag_ms,
+                                             vad_start_ms=self.vad_start_ms, vad_end_ms=self.vad_end_ms,
+                                             server_first_audio_ms=round((first_audio - self.ended_speech) * 1000)
+                                             if self.ended_speech is not None else None,
+                                             tts_ms=round((first_audio - synthesis_started) * 1000))
+                        if live:
+                            lead = sent / (self.config.output_rate * 2) - (monotonic() - first_audio)
+                            if lead > 1.5:
+                                await asyncio.sleep(lead - 1.5)
                         sent += len(audio)
-                        if sent > self.config.output_rate * 2 * 12:
+                        if sent > self.config.output_rate * 2 * (32 if live else 12):
                             raise ProviderFailure()
                         async with self.write_lock:
                             if generation != self.epoch:
@@ -431,12 +556,11 @@ class VoiceSession:
             if not greeting:
                 self.pending_assistant = Message("assistant", text)
             await self.event("reply_end", generation)
-            await self.event("usage", usage=self.usage.snapshot())
+            await self.event("usage", usage=self.usage_snapshot())
         except BudgetReached:
             self.finish("The configured voice spending limit was reached.", 1008)
         except (ProviderFailure, TimeoutError) as error:
-            reason = error.reason if isinstance(error, ProviderFailure) else "timeout"
-            await self.recover(generation, COFORGE_NOTICES.get(reason, "The response provider was unavailable. Try speaking again."))
+            await self.provider_failure(generation, error, "The response provider was unavailable. Try speaking again.")
         except WebSocketDisconnect:
             self.finish("Voice connection closed.", 1001)
         except Exception:

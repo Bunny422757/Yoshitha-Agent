@@ -8,19 +8,25 @@ import type { Citation } from '../knowledge/Knowledge'
 import { VoiceAudio } from './audio'
 import './voice.css'
 
-type Options = { enabled: boolean; mode: 'mock' | 'live'; llm_provider: 'mock' | 'sarvam' | 'coforge';
-  languages: Language[]; voices: string[]; duration_seconds: number }
+type Options = { enabled: boolean; mode: 'mock' | 'live'; llm_provider: 'mock' | 'sarvam' | 'local';
+  languages: Language[]; voices: string[]; duration_seconds: number; limitation?: string;
+  provider_availability?: 'mock' | 'configured' | 'paused' | 'budget_exhausted';
+  stt_model?: string; tts_model?: string; llm_model?: string }
 
-const llmLabel = { mock: 'Mock', sarvam: 'Sarvam', coforge: 'Coforge' }
+const llmLabel = { mock: 'Mock', sarvam: 'Sarvam with reviewed responses', local: 'Local grounded responses' }
 type Usage = {
   stt_submitted_seconds: number; stt_provider_seconds: number | null; tts_submitted_characters: number;
   llm_input_tokens: number | null; llm_output_tokens: number | null; requests: Record<string, number>;
   failed: number; retried: number; rates_configured: boolean; estimated_inr: string; actual_inr: string | null;
+  cancelled?: Record<string, number>; estimated_api_per_minute_inr?: string | null;
+  estimated_browser_operating_per_minute_inr?: string | null;
 }
 type Turn = { role: 'user' | 'assistant'; text: string; language: Language; generation: number }
-type Timings = { stt_ms?: number | null; llm_ms?: number | null; tts_ms?: number | null }
+type Timings = { stt_ms?: number | null; llm_ms?: number | null; tts_ms?: number | null;
+  llm_first_ms?: number | null; rag_ms?: number | null; vad_start_ms?: number | null; vad_end_ms?: number | null;
+  server_first_audio_ms?: number | null }
 type Event = Turn & { type: string; state?: string; message?: string; input_rate: number; output_rate: number; citations?: Citation[];
-  usage?: Usage; scripted?: boolean; greeting?: boolean } & Timings
+  usage?: Usage; scripted?: boolean; greeting?: boolean; mode?: Options['mode'] } & Timings
 type Connection = { media: VoiceAudio; socket?: WebSocket; heartbeat?: number; playbackTimer?: number;
   setupTimer?: number;
   generation: number; firstAudio: boolean; outputRate: number; muted: boolean; suppressGeneration?: number;
@@ -52,6 +58,7 @@ export function VoicePlayground({ onExpired }: { onExpired: () => void }) {
   const [microphone, setMicrophone] = useState(false)
   const [volume, setVolume] = useState(65)
   const [optionsVersion, setOptionsVersion] = useState(0)
+  const [liveConsent, setLiveConsent] = useState(false)
   const [activeLanguage, setActiveLanguage] = useState<Language>('te-IN')
   const connection = useRef<Connection | null>(null)
   const transcriptLog = useRef<HTMLDivElement>(null)
@@ -69,7 +76,7 @@ export function VoicePlayground({ onExpired }: { onExpired: () => void }) {
   useEffect(() => {
     const controller = new AbortController()
     void request<Options>('/api/v1/voice/options', { signal: controller.signal }).then(result => {
-      setOptions(result); setVoice(result.voices[0] ?? '')
+      setOptions(result); setVoice(previous => result.voices.includes(previous) ? previous : (result.voices[0] ?? ''))
     }, failure => {
       if (controller.signal.aborted) return
       if (failure instanceof ApiError && failure.status === 401) onExpired()
@@ -103,7 +110,7 @@ export function VoicePlayground({ onExpired }: { onExpired: () => void }) {
   }
 
   function attach(current: Connection, socket: WebSocket) {
-    socket.onopen = () => send(current, { type: 'start', language, voice })
+    socket.onopen = () => send(current, { type: 'start', language, voice, live_consent: liveConsent })
     socket.onclose = () => {
       if (connection.current === current) end(current, 'The voice connection closed. Check your sign-in or start a new session.', 'error')
     }
@@ -124,6 +131,11 @@ export function VoicePlayground({ onExpired }: { onExpired: () => void }) {
       if (event.usage) setUsage(event.usage)
       if (event.type === 'closed') { end(current, event.message ?? 'Conversation ended.', event.state ?? 'error'); return }
       if (event.type === 'ready') {
+        if (event.mode !== options?.mode) {
+          end(current, 'Voice mode changed. Review the refreshed provider settings and start again.', 'error')
+          setOptionsVersion(version => version + 1)
+          return
+        }
         window.clearTimeout(current.setupTimer)
         setState('listening'); setMicrophone(current.mic); setActiveLanguage(event.language)
         current.outputRate = event.output_rate
@@ -176,7 +188,7 @@ export function VoicePlayground({ onExpired }: { onExpired: () => void }) {
           setTurns(previous => [...previous, event]); setPartial(''); setActiveLanguage(event.language)
           break
         case 'notice': setNotice(event.message ?? ''); break
-        case 'timings': setTimings({ stt_ms: event.stt_ms, llm_ms: event.llm_ms, tts_ms: event.tts_ms }); break
+        case 'timings': setTimings(event); break
         case 'reply_end':
           current.playbackTimer = window.setTimeout(() => send(current, { type: 'played', generation: event.generation }),
             current.media.tailMs() + 25)
@@ -186,7 +198,7 @@ export function VoicePlayground({ onExpired }: { onExpired: () => void }) {
   }
 
   async function start(mic: boolean) {
-    if (!options?.enabled || connection.current) return
+    if (!options?.enabled || connection.current || (options.mode === 'live' && (!mic || !liveConsent))) return
     setState('initializing'); setError(''); setNotice(''); setTurns([]); setEvidence(undefined); setPartial(''); setSeconds(0)
     setUsage(undefined); setLatency(undefined); setBarge(undefined); setTimings(undefined); setMuted(false); setActive(true)
     let current: Connection | undefined
@@ -210,7 +222,8 @@ export function VoicePlayground({ onExpired }: { onExpired: () => void }) {
       const message = failure instanceof DOMException && failure.name === 'NotAllowedError'
         ? 'Microphone permission was denied. Allow access in your browser and try again.'
         : failure instanceof DOMException && failure.name === 'NotFoundError'
-          ? 'No microphone was found. Connect a microphone or use simulated input.' : errorMessage(failure)
+          ? options.mode === 'live' ? 'No microphone was found. Connect a microphone and try again.'
+            : 'No microphone was found. Connect a microphone or use simulated input.' : errorMessage(failure)
       if (current && connection.current === current) end(current, message, 'error')
       if (!current) { setActive(false); setState('error'); setError(message) }
     }
@@ -239,12 +252,16 @@ export function VoicePlayground({ onExpired }: { onExpired: () => void }) {
   return <>
     <div className="page-heading voice-heading"><div><h1>Voice Playground</h1><p>Test multilingual property enquiries in your browser.</p></div>
       {options && <span className="voice-mode">{options.mode === 'mock' ? 'Mock providers'
-        : `Live audio · Sarvam | Conversation · ${llmLabel[options.llm_provider]}`}</span>}
+        : `Live pilot · Sarvam speech · ${llmLabel[options.llm_provider]}`}</span>}
     </div>
     {error && <p role="alert" className="error">{error}</p>}
     {notice && <p role="status" className="voice-notice">{notice}</p>}
     {!options && error && <button className="secondary" onClick={() => { setError(''); setOptionsVersion(optionsVersion + 1) }}>Retry configuration</button>}
-    {options && !options.enabled && <p className="voice-notice">An administrator or operator account is required to start a voice session.</p>}
+    {options && !options.enabled && <p className="voice-notice">{options.limitation ??
+      'An administrator or operator account is required to start a voice session.'}
+      {options.provider_availability === 'paused' && <> <button className="secondary"
+        onClick={() => setOptionsVersion(version => version + 1)}>Refresh availability</button></>}
+    </p>}
     <div className="voice-grid">
       <section className="panel voice-console" aria-label="Voice controls">
         <div className="panel-heading"><h2>Session</h2><span className="voice-timer">{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</span></div>
@@ -254,6 +271,16 @@ export function VoicePlayground({ onExpired }: { onExpired: () => void }) {
           <div className="voice-meter" role="img" aria-label={microphone && !muted ? 'Microphone activity levels' : 'Microphone inactive'}>
             {Array.from({length: 24}, (_, index) => <span key={index} style={{height: `${8 + 85 * (levels[index] ?? 0)}%`}} />)}
           </div>
+          {options?.mode === 'live' && <div className="voice-pilot-controls">
+            <p className="voice-hint">
+              {options.stt_model} · {options.tts_model}{options.llm_model ? ` · ${options.llm_model}` : ''}
+              {options.provider_availability === 'configured' ? ' · Configured, checked when used' : ''}
+            </p>
+            <label><input type="checkbox" checked={liveConsent} disabled={active || !options.enabled}
+              onChange={event => setLiveConsent(event.target.checked)} />
+              I’m using synthetic or authorized pilot speech and agree to send audio to Sarvam.
+            </label>
+          </div>}
           <p className="voice-mic"><span className={microphone && !muted ? 'status-dot good' : 'status-dot'} />
             {microphone ? muted ? 'Microphone muted' : 'Microphone active' : 'Microphone inactive'}</p>
           <div className="form-grid voice-form">
@@ -272,7 +299,8 @@ export function VoicePlayground({ onExpired }: { onExpired: () => void }) {
                 send(current, { type: 'end' }); current.media.clearPlayback()
                 if (current.socket?.readyState !== WebSocket.OPEN) end(current, 'Conversation ended.')
               }}><Square size={15} /> End conversation</button></> : <>
-              <button className="primary" disabled={!options?.enabled} onClick={() => void start(true)}><Mic size={16} /> Start conversation</button>
+              <button className="primary" disabled={!options?.enabled || (options.mode === 'live' && !liveConsent)}
+                onClick={() => void start(true)}><Mic size={16} /> Start conversation</button>
               {options?.mode === 'mock' && <button className="secondary" disabled={!options.enabled} onClick={() => void start(false)}>Start with simulated input</button>}</>}
           </div>
           <label className="voice-volume">Playback volume<input type="range" min="0" max="100" value={volume}
@@ -281,6 +309,7 @@ export function VoicePlayground({ onExpired }: { onExpired: () => void }) {
             const current = connection.current
             if (!current) return
             current.suppressGeneration = current.generation; current.media.clearPlayback()
+            send(current, { type: 'stop_playback', generation: current.generation })
           }}><VolumeX size={16} /> Stop playback</button>}
           {options?.mode === 'mock' && <p className="voice-hint">Mock audio uses tones and microphone input produces a sample transcript. Use simulated input to test exact utterances.</p>}
         </div>
@@ -310,11 +339,20 @@ export function VoicePlayground({ onExpired }: { onExpired: () => void }) {
           <div><dt>Microphone onset to playback stop</dt><dd>{barge === undefined ? '—' : `${barge} ms`}</dd></div>
           <div><dt>Server STT / LLM / TTS</dt><dd>{timings ? [timings.stt_ms, timings.llm_ms, timings.tts_ms]
             .map(value => value == null ? '—' : `${value} ms`).join(' / ') : '—'}</dd></div>
+          <div><dt>VAD onset / endpoint hold</dt><dd>{timings ? [timings.vad_start_ms, timings.vad_end_ms]
+            .map(value => value == null ? '—' : `${value} ms`).join(' / ') : '—'}</dd></div>
+          <div><dt>Retrieval / LLM first token</dt><dd>{timings ? [timings.rag_ms, timings.llm_first_ms]
+            .map(value => value == null ? '—' : `${value} ms`).join(' / ') : '—'}</dd></div>
+          <div><dt>Server response to first audio</dt><dd>{timings?.server_first_audio_ms == null ? '—' : `${timings.server_first_audio_ms} ms`}</dd></div>
           <div><dt>STT audio sent / provider-reported</dt><dd>{usage ? `${usage.stt_submitted_seconds.toFixed(2)} s / ${usage.stt_provider_seconds ?? '—'}` : '—'}</dd></div>
           <div><dt>TTS characters submitted</dt><dd>{usage?.tts_submitted_characters ?? '—'}</dd></div>
           <div><dt>LLM tokens in / out</dt><dd>{usage ? `${usage.llm_input_tokens ?? '—'} / ${usage.llm_output_tokens ?? '—'}` : '—'}</dd></div>
           <div><dt>Requests / failed / retried</dt><dd>{usage ? `${Object.values(usage.requests).reduce((a, b) => a + b, 0)} / ${usage.failed} / ${usage.retried}` : '—'}</dd></div>
-          <div><dt>Estimated cost / billed cost</dt><dd>{usage ? `${usage.rates_configured ? '₹' + usage.estimated_inr : 'Rates unset'} / ${usage.actual_inr === null ? 'Pending' : '₹' + usage.actual_inr}` : '—'}</dd></div>
+          <div><dt>Cancelled STT / TTS / LLM</dt><dd>{usage?.cancelled ? ['stt', 'tts', 'llm'].map(name => usage.cancelled?.[name] ?? 0).join(' / ') : '—'}</dd></div>
+          <div><dt>Estimated API cost / billed cost</dt><dd>{usage ? `${usage.rates_configured ? '₹' + usage.estimated_inr : 'Rates unset'} / ${usage.actual_inr === null ? 'Account invoice required' : '₹' + usage.actual_inr}` : '—'}</dd></div>
+          {options?.mode === 'live' && <div><dt>Estimated API / operating cost per browser minute</dt>
+            <dd>{[usage?.estimated_api_per_minute_inr, usage?.estimated_browser_operating_per_minute_inr]
+              .map(cost => cost == null ? '—' : `₹${cost}`).join(' / ')}</dd></div>}
         </dl>
       </section>
     </div>

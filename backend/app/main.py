@@ -3,6 +3,7 @@ import secrets
 import httpx2
 from contextlib import asynccontextmanager
 from time import perf_counter
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import FastAPI, Request
@@ -27,7 +28,7 @@ from app.telephony.config import TelephonySettings
 from app.telephony.routes import router as telephone_router
 from app.telephony.service import TelephoneService
 from app.telephony.websocket import router as telephone_media_router
-from app.voice.adapters import providers_for
+from app.voice.adapters import providers_for, sarvam_tls_context
 from app.voice.config import VoiceSettings
 from app.voice.routes import router as voice_router
 
@@ -36,6 +37,11 @@ def create_app(settings: Settings | None = None, voice_settings: VoiceSettings |
                phone_settings: TelephonySettings | None = None) -> FastAPI:
     settings = settings or Settings()
     voice_settings = voice_settings or VoiceSettings()
+    voice_settings.validate_pilot(settings.environment)
+    if voice_settings.mode == "live" and settings.environment == "local" and any(
+        urlsplit(origin).hostname not in {"localhost", "127.0.0.1", "::1"} for origin in settings.allowed_origins
+    ):
+        raise ValueError("The live browser pilot requires loopback browser origins")
     phone_settings = phone_settings or TelephonySettings()
     logger = configure_logging(settings.log_level)
 
@@ -52,7 +58,9 @@ def create_app(settings: Settings | None = None, voice_settings: VoiceSettings |
             app.state.knowledge_encoder = await asyncio.to_thread(local_encoder)
             app.state.knowledge_parser_slots = asyncio.Semaphore(2)
             app.state.knowledge_crawl_lock = asyncio.Lock()
-            async with httpx2.AsyncClient(base_url="https://api.sarvam.ai", follow_redirects=False,
+            async with httpx2.AsyncClient(base_url="https://api.sarvam.ai", follow_redirects=False, trust_env=False,
+                                          verify=sarvam_tls_context(voice_settings),
+                                          limits=httpx2.Limits(max_connections=16, max_keepalive_connections=8),
                                           timeout=voice_settings.provider_timeout_seconds) as voice_http:
                 app.state.voice_settings = voice_settings
                 app.state.voice_providers = providers_for(voice_settings, voice_http)

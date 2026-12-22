@@ -9,8 +9,9 @@ from starlette.websockets import WebSocketDisconnect
 
 from app.database import set_tenant
 from app.knowledge.retrieval import retrieve
-from app.security import COOKIE, TOKEN_PATTERN, CurrentUser, current_principal
+from app.security import COOKIE, TOKEN_PATTERN, CurrentUser, DB, current_principal
 from app.voice.engine import START, SessionExit, VoiceSession
+from app.voice.pilot import committed_budget, pilot_workspace, reserve_session
 
 router = APIRouter(prefix="/api/v1/voice")
 
@@ -36,9 +37,27 @@ return 1
 
 
 @router.get("/options")
-async def voice_options(request: Request, principal: CurrentUser):
+async def voice_options(request: Request, principal: CurrentUser, db: DB):
     config = request.app.state.voice_settings
-    return {"enabled": principal.role in {"admin", "operator"}, "mode": config.mode, "llm_provider": config.selected_llm,
+    enabled = principal.role in {"admin", "operator"}
+    availability, limitation = "mock", None
+    if config.mode == "live":
+        enabled = await pilot_workspace(db, principal, config)
+        availability = "configured"
+        if not enabled:
+            limitation = "Live speech requires an administrator in the authorized pilot workspace."
+        elif await request.app.state.redis.exists(f"{request.app.state.settings.redis_namespace}:voice:sarvam:pause"):
+            enabled, availability = False, "paused"
+            limitation = "Sarvam admission is paused after a provider error. Check account access and try again later."
+        elif await committed_budget(db, principal.organization_id, config) + config.session_budget_inr > config.pilot_budget_inr:
+            enabled, availability = False, "budget_exhausted"
+            limitation = "The authorized voice pilot budget has been fully reserved."
+    llm = "local" if config.mode == "live" and config.selected_llm == "mock" else config.selected_llm
+    return {"enabled": enabled, "mode": config.mode, "llm_provider": llm,
+            "provider_availability": availability, "limitation": limitation,
+            "stt_model": config.stt_model if config.mode == "live" else None,
+            "tts_model": config.tts_model if config.mode == "live" else None,
+            "llm_model": config.llm_model if llm == "sarvam" else None,
             "languages": config.languages, "voices": list(config.voices), "duration_seconds": config.duration_seconds}
 
 
@@ -54,6 +73,8 @@ async def browser_voice(ws: WebSocket):
     try:
         async with asyncio.timeout(5), state.sessions() as db:
             principal = await current_principal(ws, db)
+            if config.mode == "live" and not await pilot_workspace(db, principal, config):
+                raise HTTPException(403)
     except HTTPException:
         await ws.close(code=1008)
         return
@@ -68,10 +89,17 @@ async def browser_voice(ws: WebSocket):
     user_key, org_key = f"{prefix}:user:{user_scope}", f"{prefix}:org:{principal.organization_id}"
     rate_key = f"{prefix}:starts:{user_scope}"
     identifier = uuid4().hex
+    pause_key = f"{prefix}:sarvam:pause"
     try:
+        if config.mode == "live" and await cache.exists(pause_key):
+            await ws.accept()
+            await ws.send_json({"type": "closed", "state": "error",
+                                "message": "Sarvam admission is paused. Check account access and try again later."})
+            await ws.close(code=1008)
+            return
         active = await cache.eval(ACQUIRE, 3, user_key, org_key, rate_key,
                                   (config.duration_seconds + 25) * 1000, config.concurrent_user,
-                                  config.concurrent_org, config.starts_per_minute, identifier)
+                                  1 if config.mode == "live" else config.concurrent_org, config.starts_per_minute, identifier)
     except Exception:
         await ws.close(code=1013)
         return
@@ -94,6 +122,11 @@ async def browser_voice(ws: WebSocket):
             start = START.validate_json(payload)
         if start.voice not in config.voices or (start.language != "auto" and start.language not in config.languages):
             raise SessionExit("Choose a supported language and voice.", 1008)
+        if config.mode == "live":
+            if not start.live_consent:
+                raise SessionExit("Confirm the use of synthetic or authorized pilot speech before starting.", 1008)
+            if not await reserve_session(state.sessions, principal, config, identifier):
+                raise SessionExit("The authorized voice pilot budget has been fully reserved.", 1008)
         async def knowledge(query, language, context_id):
             async with asyncio.timeout(1.25), state.sessions() as db:
                 await set_tenant(db, principal.organization_id)
@@ -111,7 +144,7 @@ async def browser_voice(ws: WebSocket):
                     async with asyncio.timeout(4), state.sessions() as db:
                         latest = await current_principal(ws, db)
                     if ((latest.user_id, latest.organization_id) == (principal.user_id, principal.organization_id)
-                            and latest.role in {"admin", "operator"}):
+                            and latest.role in ({"admin"} if config.mode == "live" else {"admin", "operator"})):
                         continue
                 except Exception:
                     pass
@@ -141,12 +174,14 @@ async def browser_voice(ws: WebSocket):
             with suppress(Exception):
                 async with asyncio.timeout(2):
                     async with cache.pipeline(transaction=True) as batch:
+                        if engine and engine.provider_pause:
+                            batch.set(pause_key, "1", ex=engine.provider_pause)
                         await batch.zrem(user_key, identifier).zrem(org_key, identifier).execute()
             if not disconnected:
                 with suppress(Exception):
                     async with asyncio.timeout(2):
                         final = {"type": "closed", "message": message, "state": "complete" if code == 1000 else "error"}
                         if engine:
-                            final["usage"] = engine.usage.snapshot()
+                            final["usage"] = engine.usage_snapshot()
                         await ws.send_json(final)
                         await ws.close(code=code)

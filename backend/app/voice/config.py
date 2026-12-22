@@ -1,5 +1,6 @@
 import re
 from decimal import Decimal
+from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -9,6 +10,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from app.providers import Language
 
 LlmProvider = Literal["mock", "sarvam", "coforge"]
+SARVAM_CHAT_MODELS = {"sarvam-105b-conversations", "sarvam-105b", "gemma4", "qwen38-27b"}
+LIVE_VOICES = {
+    "Telugu conversation": "pooja_te_conversation",
+    "Telugu warm": "kavitha_te_conversation",
+    "Hindi customer care": "aparna_hi_customer",
+    "Indian English customer care": "simran_en_customer",
+    "Hindi and English customer care": "simran_enhi_customer",
+}
 
 
 def configured_key(key: SecretStr | None) -> bool:
@@ -25,6 +34,12 @@ class VoiceSettings(BaseSettings):
     stt_key: SecretStr | None = None
     tts_key: SecretStr | None = None
     llm_key: SecretStr | None = None
+    sarvam_key: SecretStr | None = None
+    sarvam_ca_file: Path | None = None
+    pilot_workspace: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
+    pilot_id: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{2,39}$")
+    pilot_budget_inr: Decimal | None = Field(default=None, gt=0, le=100, decimal_places=6)
+    infra_inr_per_minute: Decimal | None = Field(default=None, ge=0, le=100)
     stt_model: Literal["saaras:v4"] = "saaras:v4"
     tts_model: Literal["bulbul:v4-flash"] = "bulbul:v4-flash"
     llm_model: str = Field(default="sarvam-105b-conversations", min_length=1, max_length=100)
@@ -63,7 +78,28 @@ class VoiceSettings(BaseSettings):
     tts_inr_per_thousand: Decimal | None = Field(default=None, ge=0)
     llm_input_inr_per_million: Decimal | None = Field(default=None, ge=0)
     llm_output_inr_per_million: Decimal | None = Field(default=None, ge=0)
-    session_budget_inr: Decimal = Field(default=Decimal("5"), gt=0, le=100)
+    session_budget_inr: Decimal = Field(default=Decimal("5"), gt=0, le=100, decimal_places=6)
+
+    @field_validator("sarvam_key", "stt_key", "tts_key", "llm_key")
+    @classmethod
+    def valid_sarvam_key(cls, value):
+        if value is not None and any(not 33 <= ord(char) <= 126 for char in value.get_secret_value()):
+            raise ValueError("Sarvam keys must be printable without whitespace")
+        return value
+
+    def key_for(self, service):
+        dedicated = getattr(self, f"{service}_key")
+        key = dedicated if configured_key(dedicated) else self.sarvam_key
+        return key.get_secret_value() if configured_key(key) else None
+
+    def validate_pilot(self, environment):
+        if self.coforge_enabled or self.selected_llm == "coforge":
+            raise ValueError("Coforge is disabled in this application release")
+        if self.mode != "live":
+            return
+        if (environment not in {"local", "test"} or not self.pilot_workspace or not self.pilot_id
+                or self.pilot_budget_inr is None or self.pilot_budget_inr < self.session_budget_inr):
+            raise ValueError("Live speech requires a local workspace, authorized pilot ID and pilot budget")
 
     @field_validator("coforge_url", "coforge_key", "coforge_model", "coforge_text_pointer",
                      "coforge_input_tokens_pointer", "coforge_output_tokens_pointer", mode="before")
@@ -134,10 +170,15 @@ class VoiceSettings(BaseSettings):
         ):
             raise ValueError("Configure 1–8 labeled voice IDs")
         if self.mode == "live":
-            if not configured_key(self.stt_key) or not configured_key(self.tts_key):
+            if "voices" not in self.model_fields_set and self.selected_llm != "coforge":
+                self.voices = LIVE_VOICES.copy()
+            if not self.key_for("stt") or not self.key_for("tts"):
                 raise ValueError("Live voice requires Sarvam STT and TTS API keys")
-            if self.selected_llm == "sarvam" and not configured_key(self.llm_key):
-                raise ValueError("Sarvam LLM requires YA_VOICE_LLM_KEY")
+            if self.selected_llm == "sarvam":
+                if not self.key_for("llm"):
+                    raise ValueError("Sarvam chat requires a configured API key")
+                if self.llm_model not in SARVAM_CHAT_MODELS:
+                    raise ValueError("The Sarvam chat model has no verified voice-pilot request profile")
             if self.selected_llm == "coforge":
                 if not all((self.coforge_url, configured_key(self.coforge_key), self.coforge_model,
                             self.coforge_text_pointer)):

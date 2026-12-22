@@ -312,6 +312,80 @@ def test_voice_idle_timeout_disconnect_and_rate_limit(services):
             assert "limit" in voice_message(session, "closed")["message"]
 
 
+def test_live_voice_pilot_workspace_budget_cancellation_and_grounding(services):
+    from app.providers import ProviderUsage, Transcript
+    from app.voice.adapters import VoiceProviders
+    from test_live_voice import live_config
+
+    class OfflineProtocol:
+        async def recognize(self, frames, audio, language=None):
+            async for _ in frames:
+                pass
+            yield Transcript("What is the current price?", "en-IN", True, 0.98)
+            yield ProviderUsage(audio_seconds=0.5)
+
+        async def synthesize(self, text, language, audio, *, voice, pace):
+            yield bytes(320)
+
+        async def generate(self, messages, language):
+            pytest.fail("A verified price question must bypass the planner")
+            yield ""
+
+    settings, _, _, _, _, password, _ = services
+    settings = settings.model_copy(update={"redis_namespace": f"{settings.redis_namespace}:voicepilot"})
+    config = live_config(pilot_workspace="alpha", pilot_id="fixture-voice-live", pilot_budget_inr="1.0",
+                         session_budget_inr="0.5", starts_per_minute=15)
+    app = create_app(settings, config)
+    fixture = OfflineProtocol()
+    headers = {"Origin": ORIGIN}
+    start = VOICE_START | {"language": "en-IN", "voice": next(iter(config.voices))}
+    with TestClient(app, base_url=ORIGIN, backend_options={"loop_factory": selector_loop_factory}) as pilot:
+        app.state.voice_providers = VoiceProviders(fixture, fixture, fixture)
+        for org, email in (("alpha", "operator@example.com"), ("beta", ACCOUNT)):
+            assert sign_in(pilot, password, org, email).status_code == 200
+            assert not pilot.get("/api/v1/voice/options").json()["enabled"]
+            with pytest.raises(WebSocketDisconnect), pilot.websocket_connect(VOICE_URL, headers=headers):
+                pass
+        assert sign_in(pilot, password).status_code == 200
+        options = pilot.get("/api/v1/voice/options").json()
+        assert options["enabled"] and options["llm_provider"] == "local"
+        assert "offline-fixture" not in str(options)
+        with pilot.websocket_connect(VOICE_URL, headers=headers) as voice:
+            voice.send_json(start)
+            assert "Confirm the use" in voice_message(voice, "closed")["message"]
+        authorized = start | {"live_consent": True}
+        with pilot.websocket_connect(VOICE_URL, headers=headers) as first:
+            first.send_json(authorized)
+            assert voice_message(first, "ready")["mode"] == "live"
+            voice_message(first, "pcm")
+            with pilot.websocket_connect(VOICE_URL, headers=headers) as parallel:
+                assert "session limit" in voice_message(parallel, "closed")["message"]
+            for _ in range(8):
+                first.send_bytes(tone)
+                sleep(.012)
+            for _ in range(20):
+                first.send_bytes(silence)
+                sleep(.012)
+            assert voice_message(first, "interrupt")["generation"] == 1
+            knowledge = voice_message(first, "knowledge")
+            assert knowledge["outcome"] == "abstain" and not knowledge["citations"]
+            assert voice_message(first, "pcm")[:4] == b"\x01\x00\x00\x00"
+            first.send_json({"type": "stop_playback", "generation": 1})
+            assert voice_message(first, "clear")["generation"] == 2
+            first.send_json({"type": "end"})
+            usage = voice_message(first, "closed")["usage"]
+            assert usage["actual_inr"] is None and usage["stt_provider_seconds"] == 0.5
+        with pilot.websocket_connect(VOICE_URL, headers=headers) as second:
+            second.send_json(authorized)
+            voice_message(second, "ready")
+            second.send_json({"type": "end"})
+            voice_message(second, "closed")
+        assert pilot.get("/api/v1/voice/options").json()["provider_availability"] == "budget_exhausted"
+        with pilot.websocket_connect(VOICE_URL, headers=headers) as blocked:
+            blocked.send_json(authorized)
+            assert "budget has been fully reserved" in voice_message(blocked, "closed")["message"]
+
+
 def test_readiness_migration_and_vector(services, client):
     _, admin, runtime, *_ = services
     assert client.get("/health/ready").json() == {"status": "ready", "checks": {"postgres": True, "redis": True}}

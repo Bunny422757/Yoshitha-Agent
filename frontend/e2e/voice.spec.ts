@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 
-async function openPlayground(page: Page) {
+async function openPlayground(page: Page, mode: 'mock' | 'live-fixture' = 'mock') {
   const { YA_E2E_ORGANIZATION, YA_E2E_EMAIL, YA_E2E_PASSWORD } = process.env
   if (!YA_E2E_ORGANIZATION || !YA_E2E_EMAIL || !YA_E2E_PASSWORD) throw new Error('Provide a synthetic E2E administrator.')
   await page.goto('/#voice', { waitUntil: 'commit' })
@@ -11,8 +11,38 @@ async function openPlayground(page: Page) {
   await page.getByLabel('Password').fill(YA_E2E_PASSWORD)
   await page.getByRole('button', { name: 'Sign in' }).click()
   await expect(page.getByRole('heading', { name: 'Voice Playground' })).toBeVisible()
-  await expect(page.getByText('Mock providers', { exact: true })).toBeVisible()
+  if (mode === 'mock') await expect(page.getByText('Mock providers', { exact: true })).toBeVisible()
 }
+
+test('explains the offline live-pilot layout and requires consent before microphone access', async ({ page }) => {
+  await page.route('**/api/v1/voice/options', route => route.fulfill({ json: {
+    mode: 'live', enabled: true, llm_provider: 'local', provider_availability: 'configured',
+    stt_model: 'saaras:v4', tts_model: 'bulbul:v4-flash',
+    duration_seconds: 180, languages: ['te-IN', 'hi-IN', 'en-IN'], voices: ['Telugu conversation', 'Hindi customer care'],
+  } }))
+  await openPlayground(page, 'live-fixture')
+  await expect(page.getByText('Live pilot · Sarvam speech · Local grounded responses')).toBeVisible()
+  await expect(page.getByText('saaras:v4 · bulbul:v4-flash', { exact: false })).toBeVisible()
+  const start = page.getByRole('button', { name: 'Start conversation', exact: true })
+  await expect(start).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'Start with simulated input' })).toHaveCount(0)
+  await page.getByRole('checkbox', { name: /agree to send audio to Sarvam/ }).check()
+  await expect(start).toBeEnabled()
+  await page.setViewportSize({ width: 390, height: 844 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+  const evidence = process.env.YA_E2E_VOICE_EVIDENCE
+  if (evidence) {
+    mkdirSync(evidence, { recursive: true })
+    await page.getByRole('checkbox', { name: /agree to send audio to Sarvam/ }).uncheck()
+    await page.evaluate(() => {
+      const label = document.createElement('div')
+      label.style.cssText = 'padding: .65rem 1rem; background: #fdf3d8; color: #432b06; font: 600 .875rem system-ui'
+      label.textContent = 'OFFLINE UI FIXTURE · No provider connected'
+      document.body.prepend(label)
+    })
+    await page.screenshot({ path: `${evidence}/voice-playground-offline-pilot.png`, fullPage: true })
+  }
+})
 
 test('sustains twenty simulated turns and switches languages in the browser', async ({ page }) => {
   test.setTimeout(60_000)

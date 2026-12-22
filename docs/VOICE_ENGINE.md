@@ -9,7 +9,7 @@ flowchart LR
     C --> D[Bounded frame queue and adaptive VAD]
     D --> E[Per-utterance streaming Saaras or simulated STT]
     E --> F[Language preference and bounded dialogue state]
-    F --> G[Coforge or Sarvam chat action classifier or mock]
+    F --> G[Local grounded dialogue or optional Sarvam action planner]
     G --> H[Reviewed localized phrasing and streaming Bulbul or diagnostic tones]
     H --> I[Generation-tagged PCM and Web Audio playback]
     D -->|Confirmed speech onset| J[Stop playback and cancel stale generation]
@@ -24,7 +24,7 @@ Each utterance opens a separate STT WebSocket once VAD confirms speech. It sends
 
 The dialogue manager starts in Telugu. A fixed selection persists until the customer explicitly requests a switch. In auto mode, two consecutive nontrivial final utterances with confidence at least 0.80 can update the preference. A short foreign word, a partial, or one low-confidence utterance cannot change the language. The last eight sanitized messages and bounded preference indicators stay in the owning server connection. The model sees only a short action-classification prompt and bounded context. Its output must exactly match an allowed action. The application renders reviewed local-language questions and replies, avoiding unverified listings, pricing, approvals, legal claims and returns. Sensitive requests and stop requests can bypass the model. Site visits and callback replies describe next steps, with no booking or dial-out action. [Yoshitha Infra business context](https://www.yoshithainfra.in/about-us.html)
 
-The Sarvam LLM returns incremental SSE chunks. The Coforge adapter uses a completed JSON response. Both feed the same bounded action classifier, and the engine streams approved phrases to the browser as soon as the action is available. The text stays in its original language and Bulbul receives the target language, pace and selected stock persona. Enable an approved pronunciation dictionary by ID. Longer reviewed responses can be split at sentence boundaries. Action classification trades free-form dialogue for factual control and makes native-speaker evaluation essential before customer use. [Coforge configuration](COFORGE_LLM.md) · [Sarvam Chat Completion V2](https://docs.sarvam.ai/api-reference/chat/chat-completions-v2) · [Bulbul HTTP streaming](https://docs.sarvam.ai/api/api-guides-tutorials/text-to-speech/streaming-api/http-stream)
+The optional Sarvam LLM returns incremental SSE chunks for a bounded dialogue action. The engine selects reviewed phrases or returns approved evidence, then streams PCM to the browser. Bulbul receives the original response language, selected stock persona, and pace. A reviewed pronunciation dictionary can be configured by ID. [Sarvam Chat Completion V2](https://docs.sarvam.ai/api-reference/chat/chat-completions-v2) · [Bulbul HTTP streaming](https://docs.sarvam.ai/api/api-guides-tutorials/text-to-speech/streaming-api/http-stream)
 
 Interruption increments the generation, cancels the prior provider task, and sends an interrupt event before waiting for upstream cancellation. The browser stops all scheduled sources and rejects old-generation audio. It recognizes initialization, listening, processing, speaking, waiting, interruption, escalation, recovery and completion. Local playback timing uses Web Audio’s output clock when available. Playback cancellation timing measures estimated microphone onset to JavaScript stopping all scheduled sources. Device-level audibility requires an acoustic loopback test. [Browser AudioWorklet](https://developer.mozilla.org/en-US/docs/Web/API/AudioWorklet)
 
@@ -37,7 +37,7 @@ Live validation requires explicit authorization and account credentials. Obtain 
 | Variable | Behavior |
 | --- | --- |
 | `YA_VOICE_MODE` | `mock` by default. `live` enables external processing for the active providers and requires their credentials and positive pricing inputs. |
-| `LLM_PROVIDER`, `COFORGE_ENABLED` | Defaults to `mock` and `false`. In live speech mode, mock conversation planning requires only the speech provider credentials and rates. Select `sarvam` explicitly for live Sarvam conversation planning. Coforge requires both its provider selection and `COFORGE_ENABLED=true`. |
+| `LLM_PROVIDER`, `COFORGE_ENABLED` | Defaults to `mock` and `false`. With live speech, the default uses local grounded dialogue. Select `sarvam` explicitly for Sarvam conversation planning. Coforge activation is blocked at startup. |
 | `YA_VOICE_STT_KEY`, `YA_VOICE_TTS_KEY`, `YA_VOICE_LLM_KEY` | Sarvam subscription keys. STT and TTS keys are required for live speech. The LLM key applies when the Sarvam LLM is selected. |
 | `YA_VOICE_STT_MODEL`, `YA_VOICE_TTS_MODEL` | Defaults to `saaras:v4` and `bulbul:v4-flash`. Configuration validates these supported integration targets. |
 | `YA_VOICE_LLM_MODEL` | Sarvam Chat V2 model ID. Default `sarvam-105b-conversations`. Confirm comparative quality, latency and tariff before changing. |
@@ -50,13 +50,13 @@ Live validation requires explicit authorization and account credentials. Obtain 
 | `YA_VOICE_SESSION_BUDGET_INR` | Default estimated per-session spend ceiling ₹5. Reservations allow for tokens and attempts that may be billed after a cancellation or timeout. |
 | `YA_VOICE_STT_INR_PER_MINUTE`, `YA_VOICE_TTS_INR_PER_THOUSAND`, `YA_VOICE_LLM_INPUT_INR_PER_MILLION`, `YA_VOICE_LLM_OUTPUT_INR_PER_MILLION` | Current contract rates. Positive values are required in live mode. Optional in mock mode to simulate cost. |
 
-Sarvam lists pay-as-you-go rates of ₹0.49 per STT minute and ₹2 per 1,000 Bulbul v4 Flash characters on its public pricing page. Verify the selected chat model’s current input and output prices in your Coforge account or Sarvam Token Factory before setting the rates. The in-app estimate uses submitted audio/text, a conservative bound for LLM token costs, and retry reservations. Provider-reported STT seconds and LLM tokens appear separately. Final invoices, account rounding and taxes are outside the estimate. Mock sessions bill ₹0. Browser sessions carry no carrier charges. [Sarvam API pricing](https://www.sarvam.ai/api-pricing) · [Token Factory](https://docs.sarvam.ai/api/token-factory)
+Sarvam lists pay-as-you-go rates of ₹0.49 per STT minute and ₹2 per 1,000 Bulbul v4 Flash characters. The guard reserves estimated whole-second STT usage with a one-second minimum per request, submitted TTS characters, and an upper bound for LLM tokens. Provider-reported STT seconds and LLM tokens appear separately. Browser sessions carry no carrier charges. See the [pilot guide](LIVE_VOICE_PILOT.md) for account rate verification and pilot budgets. [Sarvam API pricing](https://www.sarvam.ai/api-pricing) · [Token Factory](https://docs.sarvam.ai/api/token-factory)
 
 ## Isolation and data handling
 
 The WebSocket requires the existing secure cookie, a current administrator/operator role and an exact allowed origin. The API rechecks the account during each session. Lease and rate-limit keys are organization-scoped in Redis. PostgreSQL tenant policies and the migration stay unchanged. Session audio and transcripts remain in memory and are discarded server-side at connection end. The visible transcript remains in the browser page until starting a new session or navigating away. The application has no transcript-download endpoint. Logs omit audio, transcript content and provider secrets. Phone-like strings and emails are redacted before finalized text is stored in dialogue history or passed to the LLM. Redaction is heuristic and cannot remove identifying data from input audio.
 
-Live mode sends utterance audio including pre-roll to Saaras, bounded text context to the selected LLM, and reviewed assistant speech text to Bulbul. Confirm retention, caching, training preferences, processing region, consent and deletion obligations against each provider account and agreement before allowing real customer speech. Public privacy terms and enterprise agreements can differ. [Sarvam privacy policy](https://www.sarvam.ai/privacy-policy) · [Coforge setup and verification](COFORGE_LLM.md)
+Live mode sends utterance audio including pre-roll to Saaras and reviewed replies or approved excerpts to Bulbul. When enabled, Sarvam chat receives bounded redacted context. Confirm retention, caching, training preferences, processing region, consent and deletion obligations against the selected account agreement before allowing customer speech. [Sarvam privacy policy](https://www.sarvam.ai/privacy-policy)
 
 ## Evaluation
 

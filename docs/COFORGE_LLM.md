@@ -1,6 +1,6 @@
 # Coforge AI Studio for the Voice Playground
 
-**Coforge is paused.** The default LLM is `mock`, and `COFORGE_ENABLED=false` suppresses Coforge even in a workspace with an older `LLM_PROVIDER=coforge` setting. The adapter and its offline tests remain available.
+**Archived integration.** Phase 4.1 rejects Coforge activation at application startup. Keep `COFORGE_ENABLED=false`. The adapter and offline tests are retained. The historical procedure below records the earlier investigation.
 
 Coforge documents Model Garden as a unified API with model cards and request examples. The public material did not establish the exact GPT-5.2 model ID, the tenant's inference endpoint and success schema, or streaming support. A controlled diagnostic reached the gateway and returned a monthly quota error. The signed-in card and API example are the source for the remaining contract details. [Coforge Model Garden](https://quasarmarket.coforge.com/aistudio/model-garden) · [Coforge Model Garden overview](https://www.coforge.com/hubfs/Annual-Report-2025.pdf#page=18)
 
